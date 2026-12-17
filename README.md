@@ -2,7 +2,13 @@
 
 用 Webcam（OpenCV）+ MediaPipe Hand Landmarker 偵測手勢，再用 pyautogui / pynput 對 PowerPoint、Google 簡報或瀏覽器裡的 PDF 送出按鍵與滑鼠移動。
 
-## 安裝與執行
+## 下載（不需要 Python）
+
+**[⬇ 下載 AirDeck.exe（最新版）](https://github.com/donny2582/air-deck/releases/latest/download/AirDeck.exe)**　·　[所有版本](https://github.com/donny2582/air-deck/releases)
+
+下載後雙擊就能執行（Windows，約 130 MB）。第一次執行若跳出「Windows 已保護您的電腦」，按「其他資訊」→「仍要執行」。注意事項見下方[打包成 exe](#打包成-exe不需要-python-也能用)。
+
+## 從原始碼安裝與執行
 
 ```powershell
 uv sync
@@ -127,3 +133,69 @@ uv run pytest
 - 如果終端機有印出 `手勢 ...` 但模式一直是「編輯」，在預覽視窗按 `s` 切到放映模式。
 - 為了避開 MediaPipe 在新版 Python 上的相容性問題，專案固定用 Python 3.12（見 `.python-version`）。
 - PDF：瀏覽器內建閱讀器的 PageUp / PageDown 是捲一個畫面高，先把縮放設成「符合頁面」，換頁才會剛好一次一頁。
+
+## 發布新版本（上傳 Release）
+
+以下以 `v0.3.0` 為例。發布後 repo 是公開的，任何人都能下載，**發布前先自己用 `dist\AirDeck.exe` 實際跑一次**。
+
+### 1. 準備程式
+
+把版本號改成新版：`pyproject.toml` 的 `version = "0.3.0"`、`src/air_deck/__init__.py` 的 `__version__ = "0.3.0"`，然後 commit 並推上 GitHub：
+
+```powershell
+git add -A
+git commit -m "Release v0.3.0"
+git push origin main
+```
+
+### 2. 打包 exe
+
+```powershell
+.\build_exe.ps1
+```
+
+會先跑測試，通過才產生 `dist\AirDeck.exe`；測試失敗要先修好。
+
+### 3. 打 tag
+
+tag 是在這次 commit 上貼一個「v0.3.0」的標籤：
+
+```powershell
+git tag -a v0.3.0 -m "Air Deck v0.3.0"
+git push origin v0.3.0
+```
+
+### 4. 建立 Release 並上傳 exe
+
+**方法 A：用指令（需要先 `gh auth login`）**
+
+```powershell
+gh release create v0.3.0 dist\AirDeck.exe --title "Air Deck v0.3.0" --notes "這版更新了什麼"
+```
+
+說明比較長時，先寫在 `notes.md`，把 `--notes "..."` 換成 `--notes-file notes.md`。
+
+**方法 B：用 GitHub 網頁**
+
+1. 打開 [Releases](https://github.com/donny2582/air-deck/releases)，按右上角 **Draft a new release**。
+2. **Choose a tag** 選 `v0.3.0`（還沒 push tag 的話，也可以在這裡直接輸入新 tag 建立）。
+3. 填 **Release title**（例如 `Air Deck v0.3.0`）和更新說明。
+4. 把 `dist\AirDeck.exe` 拖進 **Attach binaries** 區塊，等上傳完成。
+5. 確認勾選 **Set as the latest release**，按 **Publish release**。
+
+### 5. 檢查
+
+```powershell
+gh release view v0.3.0
+```
+
+附件 `AirDeck.exe` 的狀態要是 `uploaded`。README 最上面的「下載最新版」連結會自動指到新版，不用修改。
+
+### 常見狀況
+
+| 狀況 | 處理方式 |
+|---|---|
+| 想先存草稿、晚點再公開 | `gh release create` 加 `--draft`；網頁上按 **Save draft** |
+| 只想讓少數人先測試 | 加 `--prerelease` 標成預覽版，不會變成「最新版」 |
+| 上傳錯 exe 想換掉 | `gh release upload v0.3.0 dist\AirDeck.exe --clobber`（覆蓋同名檔案） |
+| tag 打錯想重打 | `git tag -d v0.3.0` 再 `git push origin --delete v0.3.0`；若已建 Release，先在網頁刪掉它 |
