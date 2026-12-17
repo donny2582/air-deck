@@ -3,10 +3,10 @@
 先比 OK 👌 停住約 1 秒，鎖定要控制的手（之後只跟著這隻手；換手也是比 OK）。
 
 手勢對照：
-  食指朝上停住 -> 上一頁 (←)
-  食指朝下停住 -> 下一頁 (→)
-  手掌向右揮  -> 上一頁 (←)          （備用；可用 --swap-swipe 對調）
-  手掌向左揮  -> 下一頁 (→)
+  食指朝上停住 -> 上一頁 (↑)
+  食指朝下停住 -> 下一頁 (↓)
+  手掌向右揮  -> 上一頁 (↑)          （備用；可用 --swap-swipe 對調）
+  手掌向左揮  -> 下一頁 (↓)
   比讚停住     -> 開始放映 (F5)
   握拳停住     -> 結束放映 (Esc)
   食指+中指併攏 -> 開啟雷射筆 (Ctrl+L)，之後指尖移動 = 滑鼠移動
@@ -287,10 +287,10 @@ class Controller:
             # 食指朝上 = 上一頁、朝下 = 下一頁；每比一次只翻一頁
             if self.track_hold(now, cx, cy, "INDEX_UP", POINT_HOLD_SECONDS):
                 self.last_action.pop("上一頁", None)
-                self.fire("上一頁", "left")
+                self.fire("上一頁", "up")
             elif self.track_hold(now, cx, cy, "INDEX_DOWN", POINT_HOLD_SECONDS):
                 self.last_action.pop("下一頁", None)
-                self.fire("下一頁", "right")
+                self.fire("下一頁", "down")
 
         if s == "TWO_TOGETHER" and not self.pointer_on:
             self.set_pointer(True)
@@ -359,9 +359,9 @@ class Controller:
         self.last_action.pop("上一頁", None)
         self.last_action.pop("下一頁", None)
         if to_right:
-            self.fire("上一頁", "left")
+            self.fire("上一頁", "up")
         else:
-            self.fire("下一頁", "right")
+            self.fire("下一頁", "down")
         self.history.clear()
         self.hold_start = None
         return True
