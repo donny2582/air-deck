@@ -10,3 +10,6 @@ wheels/
 .venv
 
 models/
+
+# Test cache
+.pytest_cache/

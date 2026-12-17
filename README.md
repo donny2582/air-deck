@@ -1,6 +1,6 @@
-# Air Deck — 手勢控制 PowerPoint
+# Air Deck — 手勢控制 PowerPoint / Google 簡報 / PDF
 
-用 Webcam（OpenCV）+ MediaPipe Hand Landmarker 偵測手勢，再用 pyautogui / pynput 對 PowerPoint 送出按鍵與滑鼠移動。
+用 Webcam（OpenCV）+ MediaPipe Hand Landmarker 偵測手勢，再用 pyautogui / pynput 對 PowerPoint、Google 簡報或瀏覽器裡的 PDF 送出按鍵與滑鼠移動。
 
 ## 安裝與執行
 
@@ -9,8 +9,30 @@ uv sync
 uv run main.py
 ```
 
+也可以用 `uv run air-deck` 或 `uv run python -m air_deck` 啟動，三種方式相同。
+
 第一次執行會自動下載手部模型到 `models/hand_landmarker.task`。
-啟動後**點一下 PowerPoint 視窗**，讓按鍵送到 PowerPoint 而不是預覽視窗。
+啟動後**點一下簡報視窗**（PowerPoint，或開著 Google 簡報 / PDF 的瀏覽器），讓按鍵送到簡報而不是預覽視窗。
+
+## 切換 PowerPoint / Google 簡報 / PDF
+
+預覽視窗右上角有 `PPT`、`Slides`、`PDF` 三個按鈕，綠色的是目前的版本，點一下就切換；點完會自動把焦點還給剛才的簡報視窗。
+也可以在預覽視窗按 `1`（PowerPoint）/ `2`（Google 簡報）/ `3`（PDF），或啟動時指定：`uv run main.py --app slides`（或 `--app pdf`）。
+
+## 打包成 exe（不需要 Python 也能用）
+
+```powershell
+.\build_exe.ps1
+```
+
+會先跑測試，再用 PyInstaller 產生單一檔案 `dist\AirDeck.exe`（約 130 MB，手部模型已經包在裡面）。
+把這個 exe 複製到任何 Windows 電腦，雙擊就能執行，不用安裝 Python 或 uv。
+
+- 參數跟原本一樣，例如在 PowerShell 執行 `.\AirDeck.exe --app slides`；也可以建立捷徑，在「目標」後面加參數。
+- 雙擊後會開一個黑色終端機視窗顯示中文訊息，關掉它程式也會結束。
+- 每次啟動要先解壓縮，會等幾秒才出現預覽視窗。
+- exe 沒有數位簽章，第一次執行 Windows 可能跳出「Windows 已保護您的電腦」，按「其他資訊」→「仍要執行」。少數防毒軟體也可能誤判 PyInstaller 打包的程式。
+- 打包設定在 `air-deck.spec`。
 
 ## 先鎖定你的手
 
@@ -25,28 +47,29 @@ uv run main.py
 
 ## 手勢
 
-| 手勢 | 動作 | 按鍵 |
-|---|---|---|
-| ☝️ 食指朝上、停住約 0.5 秒 | 上一頁 | ↑ |
-| 👇 食指朝下、停住約 0.5 秒 | 下一頁 | ↓ |
-| 手掌向右揮（備用） | 上一頁 | ↑ |
-| 手掌向左揮（備用） | 下一頁 | ↓ |
-| 比讚 👍、停住約 0.8 秒 | 開始放映 | F5 |
-| 握拳、停住約 0.8 秒 | 結束放映 | Esc |
-| 食指＋中指併攏 | 開啟雷射筆，指尖移動 = 游標移動 | Ctrl+L |
-| 比 YA（兩指張開） | 關閉雷射筆 | Ctrl+A |
+| 手勢 | 動作 | PowerPoint | Google 簡報 | PDF（Edge / Chrome） |
+|---|---|---|---|---|
+| ☝️ 食指朝上、停住約 0.5 秒 | 上一頁 | ↑ | ↑ | PageUp |
+| 👇 食指朝下、停住約 0.5 秒 | 下一頁 | ↓ | ↓ | PageDown |
+| 手掌向右揮（備用） | 上一頁 | ↑ | ↑ | PageUp |
+| 手掌向左揮（備用） | 下一頁 | ↓ | ↓ | PageDown |
+| 比讚 👍、停住約 0.8 秒 | 開始放映 | F5 | Ctrl+F5 | F11（全螢幕） |
+| 握拳、停住約 0.8 秒 | 結束放映 | Esc | Esc | F11 |
+| 食指＋中指併攏 | 開啟雷射筆，指尖移動 = 游標移動 | Ctrl+L | L | 不送按鍵，只移動游標 |
+| 比 YA（兩指張開） | 關閉雷射筆 | Ctrl+A | L | 不送按鍵 |
 
-**手勢依 PowerPoint 狀態分開，不會互相誤判**（程式會自動偵測 PowerPoint 是否正在放映）：
+**手勢依放映狀態分開，不會互相誤判**（PowerPoint 版本會自動偵測是否正在放映；Google 簡報 / PDF 版本由比讚 / 握拳 / `s` 鍵記住狀態，所以請用比讚開始放映，或放映後在預覽視窗按 `s`）：
 
 - 未放映（編輯畫面）：只認「比讚停住 → F5」，揮手、握拳、雷射筆都不作用。
 - 放映中：食指換頁、揮手換頁、握拳結束、雷射筆有效；比讚不會再按 F5。
 
 預覽視窗左上角的 `Mode` 會顯示目前狀態。
 
-預覽視窗：`q` / `Esc` 離開，空白鍵暫停/恢復。
+預覽視窗：點右上角紅色 `Quit` 按鈕或按 `q` / `Esc` 離開，空白鍵暫停/恢復，`s` 切換放映/編輯模式，`1` / `2` / `3` 切換版本。
 
 ## 參數
 
+- `--app slides` / `--app pdf`：一開始就用 Google 簡報 / PDF 版本（預設 `ppt`）
 - `--swap-swipe`：對調左右揮手方向
 - `--swipe-sensitivity 1.5`：揮手更靈敏（數字越大越容易觸發）
 - `--dry-run`：只辨識、不送按鍵（先練習手勢用）
@@ -55,7 +78,45 @@ uv run main.py
 - `--no-lock`：不用比 OK 鎖定
 - `--max-hands 4`：同時偵測的手數（台下觀眾多時可調高，但會稍微變慢）
 
-靈敏度（揮手距離、停住時間、比讚門檻 `THUMB_UP_MIN`、OK 門檻 `OK_TOUCH_MAX`、鎖定追蹤 `LOCK_*`、兩指距離門檻、游標平滑度）在 `main.py` 上方的「可調參數」區塊。
+靈敏度（揮手距離、停住時間、比讚門檻 `THUMB_UP_MIN`、OK 門檻 `OK_TOUCH_MAX`、鎖定追蹤 `LOCK_*`、兩指距離門檻、游標平滑度）都在 [`src/air_deck/config.py`](src/air_deck/config.py)。
+
+## 專案結構
+
+```
+main.py                 # 啟動用（uv run main.py），只是轉呼叫 air_deck.app.main
+air-deck.spec           # PyInstaller 打包設定（產生 dist/AirDeck.exe）
+build_exe.ps1           # 打包腳本：跑測試 → 打包 exe
+src/air_deck/
+  config.py             # 可調參數：靈敏度、門檻、攝影機解析度、模型位置
+  gestures.py           # 從 21 個手部關節判斷手勢（純計算）
+  hand_lock.py          # 比 OK 鎖定一隻手、持續追蹤
+  apps.py               # PowerPoint / Google 簡報 / PDF 的按鍵設定
+  controller.py         # 手勢 -> 動作的狀態機（停住、揮手、雷射筆、放映/編輯）
+  output.py             # 實際送按鍵、移動滑鼠（--dry-run 時不送）
+  winapi.py             # Windows 專用：偵測 PowerPoint 放映、把焦點還給簡報
+  model.py              # 下載 MediaPipe 手部模型
+  ui.py                 # 預覽視窗的畫面與按鈕
+  app.py                # 命令列參數與主迴圈
+tests/                  # 不需要攝影機的單元測試
+  test_air_deck.py      # 用假的手部關節、假的鍵盤、假的時間檢查：
+                        #   手勢判斷（張開 / 握拳 / 比讚 / 食指朝上下 / OK）
+                        #   三個版本的按鍵設定
+                        #   比讚開始、食指換頁、揮手換頁、握拳結束（PPT / Slides / PDF 各跑一次）
+                        #   編輯模式不會誤觸換頁、切換版本時先關雷射筆
+                        #   預覽視窗按鈕（版本切換、Quit）的位置與點擊
+```
+
+常見修改要動的地方：
+
+- **調靈敏度**：只改 `config.py`。
+- **支援新的簡報軟體**：在 `apps.py` 的 `PROFILES` 加一筆 `AppProfile`，預覽視窗會自動多一個按鈕、多一個數字鍵。
+- **新增手勢**：在 `gestures.py` 的 `classify()` 判斷，在 `controller.py` 的 `update()` 決定它做什麼。
+
+跑測試：
+
+```powershell
+uv run pytest
+```
 
 ## 小提醒
 
@@ -65,3 +126,4 @@ uv run main.py
 - 雷射筆模式下，手只要在預覽畫面的紅框內移動就能涵蓋整個螢幕。
 - 如果終端機有印出 `手勢 ...` 但模式一直是「編輯」，在預覽視窗按 `s` 切到放映模式。
 - 為了避開 MediaPipe 在新版 Python 上的相容性問題，專案固定用 Python 3.12（見 `.python-version`）。
+- PDF：瀏覽器內建閱讀器的 PageUp / PageDown 是捲一個畫面高，先把縮放設成「符合頁面」，換頁才會剛好一次一頁。
