@@ -16,14 +16,15 @@ from air_deck.controller import Controller
 from air_deck.hand_lock import HandLock
 from air_deck.model import ensure_model
 from air_deck.output import KeyboardMouse
-from air_deck.winapi import IS_WINDOWS, FocusKeeper, set_dpi_aware
+from air_deck.settings import Settings, SettingsStore
+from air_deck.winapi import IS_WINDOWS, FocusKeeper, disable_ime, set_dpi_aware
 
 
 def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
     app_help = "、".join(f"{p.id} = {p.name}" for p in PROFILES.values())
     parser = argparse.ArgumentParser(description="用手勢控制 PowerPoint / Google 簡報 / PDF")
-    parser.add_argument("--app", choices=list(PROFILES), default=DEFAULT_APP,
-                        help=f"一開始用哪個版本（預設 {DEFAULT_APP}）：{app_help}")
+    parser.add_argument("--app", choices=list(PROFILES), default=None,
+                        help=f"一開始用哪個版本（預設沿用上次，第一次是 {DEFAULT_APP}）：{app_help}")
     parser.add_argument("--camera", type=int, default=0, help="Webcam 編號（預設 0）")
     parser.add_argument("--swap-swipe", action="store_true", help="對調左右揮手的方向")
     parser.add_argument("--swipe-sensitivity", type=float, default=1.0,
@@ -32,10 +33,11 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
     parser.add_argument("--no-preview", action="store_true", help="不顯示預覽視窗")
     parser.add_argument("--no-lock", action="store_true", help="不需要比 OK 鎖定，直接用畫面中的第一隻手")
     parser.add_argument("--max-hands", type=int, default=2, help="同時偵測幾隻手（預設 2）")
-    parser.add_argument("--pointer-scale", type=float, default=config.POINTER_SCALE,
-                        help="雷射筆 / 滑鼠模式感應範圍（紅框）的倍率，越小手移動越少（預設 1.0，也可在預覽視窗按 - / +）")
-    parser.add_argument("--pinch", type=float, default=config.PINCH_ON,
-                        help=f"滑鼠模式手指多近才算捏到，越小要捏越緊（預設 {config.PINCH_ON}，也可在預覽視窗按 [ / ]）")
+    parser.add_argument("--pointer-scale", type=float, default=None,
+                        help="雷射筆 / 滑鼠模式感應範圍（紅框）的倍率，越小手移動越少"
+                             f"（預設沿用上次，第一次是 {config.POINTER_SCALE}，也可在預覽視窗按 - / +）")
+    parser.add_argument("--pinch", type=float, default=None,
+                        help=f"滑鼠模式手指多近才算捏到，越小要捏越緊（預設沿用上次，第一次是 {config.PINCH_ON}，也可在預覽視窗按 [ / ]）")
     return parser.parse_args(argv)
 
 
@@ -83,16 +85,28 @@ class HandTracker:
 class PreviewWindow:
     """預覽視窗：顯示畫面、處理按鈕與鍵盤。"""
 
-    def __init__(self, ctrl: Controller):
+    def __init__(self, ctrl: Controller, size: tuple[int, int] = (config.PREVIEW_WIDTH, config.PREVIEW_HEIGHT)):
         self.ctrl = ctrl
         self.focus = FocusKeeper(ui.WINDOW_TITLE)
         self._frame_w = config.CAMERA_WIDTH
         self._topmost_set = False
         self._quit = False  # 點了 Quit 按鈕
+        disable_ime()  # 中文輸入法會攔走快捷鍵
         # WINDOW_NORMAL：可以用滑鼠拖拉邊角調整大小；按鈕點擊座標 OpenCV 會換算回畫面座標
         cv2.namedWindow(ui.WINDOW_TITLE, cv2.WINDOW_NORMAL)
-        cv2.resizeWindow(ui.WINDOW_TITLE, config.PREVIEW_WIDTH, config.PREVIEW_HEIGHT)
+        cv2.resizeWindow(ui.WINDOW_TITLE, *size)
+        self._size = size
         cv2.setMouseCallback(ui.WINDOW_TITLE, self._on_mouse)
+
+    def size(self) -> tuple[int, int]:
+        """目前視窗大小；縮到最小時回傳縮小前的大小。"""
+        try:
+            _, _, w, h = cv2.getWindowImageRect(ui.WINDOW_TITLE)
+        except cv2.error:  # 視窗已經關掉
+            w = h = 0
+        if w >= 200 and h >= 200:
+            self._size = (w, h)
+        return self._size
 
     def _switch_app(self, app: str) -> None:
         self.ctrl.set_app(app)
@@ -106,6 +120,15 @@ class PreviewWindow:
             self._quit = True
         elif name == ui.MOUSE:
             self.ctrl.set_mouse_mode(not self.ctrl.mouse_mode)
+            self.focus.restore()
+        elif name == ui.RESET:
+            self.ctrl.reset_settings()
+            self.focus.restore()
+        elif name in (ui.AREA_DOWN, ui.AREA_UP):
+            self.ctrl.cursor.change_scale(-1 if name == ui.AREA_DOWN else 1)
+            self.focus.restore()
+        elif name in (ui.PINCH_DOWN, ui.PINCH_UP):
+            self.ctrl.mouse.change_pinch(-1 if name == ui.PINCH_DOWN else 1)
             self.focus.restore()
         elif name:
             self._switch_app(name)
@@ -140,6 +163,8 @@ class PreviewWindow:
         elif key == ord("m"):
             self.ctrl.set_mouse_mode(not self.ctrl.mouse_mode)
             self.focus.restore()
+        elif key == ord("r"):
+            self.ctrl.reset_settings()
         elif key == ord("s"):
             self.ctrl.toggle_presenting()
         elif key == ord(" "):
@@ -158,9 +183,14 @@ def print_help(ctrl: Controller, lock: HandLock, preview: bool) -> None:
               "空白鍵 暫停/恢復，s 切換放映/編輯模式，m 或 Mouse 按鈕切換滑鼠模式。")
         print("滑鼠模式也可以用手勢切換：張開手掌停住約 1.5 秒（離開時五指要撐開）。"
               "拇指捏食指 = 左鍵，捏著移動 = 拖移；拇指捏中指 = 右鍵，捏著上下移動 = 捲動；比 YA = 游標停住，可以把手移回來。"
-              "按 - / + 微調感應範圍（紅框），[ / ] 調整要捏多緊才算點擊。")
+              "右上角 Area - / + 微調感應範圍（紅框），Pinch - / + 調整要捏多緊才算點擊，Reset（或 r）恢復預設。")
     else:
         print("按 Ctrl+C 離開。")
+
+
+def current_settings(ctrl: Controller, size: tuple[int, int]) -> Settings:
+    return Settings(app=ctrl.app, pointer_scale=ctrl.cursor.scale, pinch=ctrl.mouse.pinch_on,
+                    window_w=size[0], window_h=size[1])
 
 
 def main(argv: list[str] | None = None) -> None:
@@ -170,13 +200,17 @@ def main(argv: list[str] | None = None) -> None:
             stream.reconfigure(encoding="utf-8", errors="replace", line_buffering=True)
     args = parse_args(argv)
     set_dpi_aware()
+    store = SettingsStore()
+    saved = store.load()  # 上次的設定；命令列有指定的以命令列為準
 
-    ctrl = Controller(KeyboardMouse(dry_run=args.dry_run), app=args.app,
+    ctrl = Controller(KeyboardMouse(dry_run=args.dry_run), app=args.app or saved.app,
                       swap_swipe=args.swap_swipe, swipe_scale=args.swipe_sensitivity,
-                      pointer_scale=args.pointer_scale, pinch_on=args.pinch)
+                      pointer_scale=saved.pointer_scale if args.pointer_scale is None else args.pointer_scale,
+                      pinch_on=saved.pinch if args.pinch is None else args.pinch)
     lock = HandLock(enabled=not args.no_lock)
     tracker = HandTracker(args.camera, num_hands=1 if args.no_lock else max(args.max_hands, 1))
-    preview = None if args.no_preview else PreviewWindow(ctrl)
+    preview = None if args.no_preview else PreviewWindow(ctrl, (saved.window_w, saved.window_h))
+    size = (saved.window_w, saved.window_h)
     print_help(ctrl, lock, preview is not None)
 
     fps, prev, last_hint = 0.0, time.time(), 0.0
@@ -197,9 +231,12 @@ def main(argv: list[str] | None = None) -> None:
             prev = now
             if preview and not preview.show(frame, hands, active, lock, fps):
                 break
+            size = preview.size() if preview else size
+            store.save(current_settings(ctrl, size), now)
     except KeyboardInterrupt:
         pass
     finally:
+        store.save(current_settings(ctrl, size))
         ctrl.shutdown()  # 拖移中結束程式時放開左鍵
         tracker.close()
         cv2.destroyAllWindows()

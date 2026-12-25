@@ -15,6 +15,9 @@ from air_deck.mouse_mode import INDEX_TIP
 WINDOW_TITLE = "Air Deck"
 QUIT = "quit"    # button_at() 點到結束按鈕時的回傳值
 MOUSE = "mouse"  # button_at() 點到滑鼠模式按鈕時的回傳值
+RESET = "reset"  # button_at() 點到恢復預設按鈕時的回傳值
+AREA_DOWN, AREA_UP, PINCH_DOWN, PINCH_UP = "area-", "area+", "pinch-", "pinch+"  # 調整按鈕
+ADJUST_W = 35
 BUTTON_W, BUTTON_H, BUTTON_GAP, BUTTON_MARGIN = 76, 34, 6, 10
 
 # 21 個關節的連線，用來在預覽畫面畫骨架
@@ -53,9 +56,33 @@ def mouse_rect(w: int) -> tuple[int, int, int, int]:
     return (x1 - BUTTON_GAP - BUTTON_W, y1, x1 - BUTTON_GAP, y2)
 
 
+def reset_rect(w: int) -> tuple[int, int, int, int]:
+    """恢復預設按鈕：滑鼠模式按鈕左邊。"""
+    x1, y1, _, y2 = mouse_rect(w)
+    return (x1 - BUTTON_GAP - BUTTON_W, y1, x1 - BUTTON_GAP, y2)
+
+
+def adjust_rects(w: int) -> list[tuple[str, tuple[int, int, int, int]]]:
+    """調整用的 - / + 按鈕：第一排紅框大小、第二排捏合鬆緊，在結束按鈕下面靠右。
+
+    點按鈕不需要預覽視窗有焦點；鍵盤按鍵則要先點一下預覽視窗才收得到。
+    """
+    rects = []
+    y1 = quit_rect(w)[3] + BUTTON_GAP
+    for minus, plus in ((AREA_DOWN, AREA_UP), (PINCH_DOWN, PINCH_UP)):
+        x2 = w - BUTTON_MARGIN
+        rects.append((plus, (x2 - ADJUST_W, y1, x2, y1 + BUTTON_H)))
+        x2 -= ADJUST_W + BUTTON_GAP
+        rects.append((minus, (x2 - ADJUST_W, y1, x2, y1 + BUTTON_H)))
+        y1 += BUTTON_H + BUTTON_GAP
+    return rects
+
+
 def button_at(x: int, y: int, w: int) -> str | None:
     """滑鼠點在哪個按鈕上：版本按鈕回傳 app id，另外有 MOUSE、QUIT，都沒有回傳 None。"""
-    for name, (x1, y1, x2, y2) in [*button_rects(w), (MOUSE, mouse_rect(w)), (QUIT, quit_rect(w))]:
+    for name, (x1, y1, x2, y2) in [*button_rects(w), (MOUSE, mouse_rect(w)), (QUIT, quit_rect(w)),
+                                   (RESET, reset_rect(w)),
+                                   *adjust_rects(w)]:
         if x1 <= x <= x2 and y1 <= y <= y2:
             return name
     return None
@@ -74,7 +101,14 @@ def draw_buttons(frame, current_app: str, mouse_on: bool = False) -> None:
     for app, rect in button_rects(w):
         _draw_button(frame, rect, PROFILES[app].button, (0, 160, 0) if app == current_app else (60, 60, 60))
     _draw_button(frame, mouse_rect(w), "Mouse", (200, 120, 0) if mouse_on else (60, 60, 60))
+    _draw_button(frame, reset_rect(w), "Reset", (60, 60, 60))
     _draw_button(frame, quit_rect(w), "Quit", (0, 0, 180))
+    for name, rect in adjust_rects(w):
+        _draw_button(frame, rect, name[-1], (60, 60, 60))
+        if name.endswith("-"):  # 標籤寫在 - 按鈕左邊
+            label = "Area" if name == AREA_DOWN else "Pinch"
+            (tw, th), _ = cv2.getTextSize(label, FONT, 0.55, 2)
+            cv2.putText(frame, label, (rect[0] - tw - 8, (rect[1] + rect[3] + th) // 2), FONT, 0.55, GREEN, 2)
 
 
 def draw_hand(frame, lm, color) -> None:
@@ -111,6 +145,13 @@ def draw(frame, hands, active: int | None, lock: HandLock, ctrl: Controller, fps
     if p > 0:
         cv2.rectangle(frame, (w - 260, h - 45), (w - 260 + int(200 * p), h - 35), (255, 0, 255), -1)
 
+    # 滑鼠模式開了但沒有手可以控制：用大字說明原因，不然看起來像沒反應
+    if ctrl.mouse_mode and active is None:
+        hint = "Make OK sign to start" if lock.enabled and not lock.locked else "Show your hand"
+        (tw, _), _ = cv2.getTextSize(hint, FONT, 1.0, 2)
+        cv2.rectangle(frame, ((w - tw) // 2 - 12, h // 2 + 70), ((w + tw) // 2 + 12, h // 2 + 118), (0, 0, 0), -1)
+        cv2.putText(frame, hint, ((w - tw) // 2, h // 2 + 104), FONT, 1.0, ORANGE, 2)
+
     # 雷射筆 / 滑鼠模式：手在紅框內移動就能涵蓋整個螢幕
     if ctrl.pointer_on or ctrl.mouse_mode:
         x1, y1, x2, y2 = ctrl.cursor.box()
@@ -144,4 +185,4 @@ def draw(frame, hands, active: int | None, lock: HandLock, ctrl: Controller, fps
         cv2.rectangle(frame, (10, h - 20), (10 + int(200 * ratio), h - 10), (0, 255, 255), -1)
     # 中文訊息印在終端機，畫面上只提示有觸發
     if now - max(ctrl.message_t, ctrl.mouse.last_action_t) < 1.0:
-        cv2.putText(frame, "ACTION!", (w - 150, 120), FONT, 0.9, RED, 2)
+        cv2.putText(frame, "ACTION!", (w - 150, 200), FONT, 0.9, RED, 2)

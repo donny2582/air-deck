@@ -77,7 +77,7 @@ class Cursor:
         scale = self._clamp_scale(self.scale + step * config.POINTER_SCALE_STEP)
         if scale != self.scale:
             self.scale = scale
-            print(f"[{time.strftime('%H:%M:%S')}] 感應範圍倍率 x{scale:.1f}（下次可用 --pointer-scale {scale} 啟動）")
+            print(f"[{time.strftime('%H:%M:%S')}] 感應範圍倍率 x{scale:.1f}（已記住）")
 
     def update_hand_size(self, lm) -> None:
         """慢慢跟上手掌大小（手離鏡頭遠近）。"""
@@ -89,10 +89,12 @@ class Cursor:
 
     def box(self) -> tuple[float, float, float, float]:
         """紅框在攝影機畫面上的位置 (x1, y1, x2, y2)，0~1。大小 = 手掌大小 × POINTER_PALMS × 倍率。"""
-        size = (self.hand_size or config.DEFAULT_HAND_SIZE) * config.POINTER_PALMS * self.scale
+        size = (self.hand_size or config.DEFAULT_HAND_SIZE) * config.POINTER_PALMS
         lo, hi = config.POINTER_BOX_MIN, config.POINTER_BOX_MAX
-        bw = min(max(size / config.CAMERA_ASPECT, lo), hi)  # 寬：畫面寬度比例
-        bh = min(max(size * self.screen_ratio, lo), hi)     # 高：照螢幕比例，上下左右靈敏度一致
+        # 先限制大小再乘倍率：手離鏡頭很近、紅框已經最大時，從預設倍率按一下 - 也會馬上縮小
+        base_max = hi / max(config.POINTER_SCALE, 1.0)
+        bw = min(max(min(size / config.CAMERA_ASPECT, base_max) * self.scale, lo), hi)  # 寬：畫面寬度比例
+        bh = min(max(min(size * self.screen_ratio, base_max) * self.scale, lo), hi)     # 高：照螢幕比例，上下左右靈敏度一致
         cy = min(max(config.POINTER_CENTER_Y, bh / 2), 1 - bh / 2)
         return 0.5 - bw / 2, cy - bh / 2, 0.5 + bw / 2, cy + bh / 2
 

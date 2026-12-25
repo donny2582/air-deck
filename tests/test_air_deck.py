@@ -13,6 +13,9 @@ from air_deck.cursor import Cursor
 from air_deck.gestures import Gesture, classify, fingers_spread, is_ok_sign, touch_ratio
 from air_deck.hand_lock import HandLock
 from air_deck.output import Glider
+from air_deck.settings import Settings, SettingsStore
+from air_deck import app as app_module
+from air_deck import ui
 from air_deck.ui import MOUSE, QUIT, button_at, button_rects, mouse_rect, quit_rect
 
 
@@ -410,15 +413,50 @@ def test_ya_works_like_lifting_a_finger_off_a_touchpad():
     assert out.mouse == [] and out.sent == [] and ctrl.mouse_mode
 
 
-def test_click_right_after_ya_lands_where_the_cursor_was_held():
+@pytest.mark.parametrize("finger", [8, 12])
+@pytest.mark.parametrize("frames", [1, 3, 8, 15])
+def test_putting_ya_away_never_clicks(finger, frames):
+    """收回 YA 時拇指掃過指尖，手形就像捏了一下。"""
     ctrl, out, t = mouse_ctrl()
     t = run(ctrl, ya_hand(), t, 0.5)
-    held = out.pos[-1]
-    for k in (0.4, 0.8, 1.0, 1.0):
-        t += 1 / FPS
-        ctrl.update(mix(ya_hand(), pinch(8, True), k), t)
-    run(ctrl, NATURAL, t, 0.2)
-    assert out.mouse == ["down", "up"] and out.pos[-1] == pytest.approx(held, abs=0.01)
+    for a, b in ((ya_hand(), pinch(finger, True)), (pinch(finger, True), NATURAL)):
+        for i in range(frames):
+            t += 1 / FPS
+            ctrl.update(mix(a, b, (i + 1) / frames), t)
+    assert ctrl.mouse.state == "WAIT"
+    t = run(ctrl, NATURAL, t, config.YA_CLICK_LOCK_SECONDS)
+    assert out.mouse == []
+    tap(ctrl, pinch(finger), t)                      # 時間過了就能正常點擊
+    assert out.mouse == (["down", "up"] if finger == 8 else [("click", "right")])
+
+
+def test_slow_pinch_passing_through_ya_shape_still_clicks():
+    for frames in range(2, 16):
+        ctrl, out, t = mouse_ctrl()
+        for i in range(frames):
+            t += 1 / FPS
+            ctrl.update(mix(NATURAL, pinch(8, True), (i + 1) / frames), t)
+        t = run(ctrl, pinch(8, True), t, 0.15)
+        run(ctrl, NATURAL, t, 0.2)
+        assert out.mouse == ["down", "up"] and not ctrl.cursor.relative, frames
+
+
+def test_pinch_held_through_the_lock_needs_reopening():
+    ctrl, out, t = mouse_ctrl()
+    t = run(ctrl, ya_hand(), t, 0.5)
+    t = run(ctrl, PINCH_L, t, config.YA_CLICK_LOCK_SECONDS + 1.0)
+    assert out.mouse == []                           # 一直捏著，時間到也不會突然點下去
+    t = run(ctrl, NATURAL, t, 0.2)
+    tap(ctrl, PINCH_L, t)
+    assert out.mouse == ["down", "up"]
+
+
+def test_cursor_still_moves_while_clicks_are_locked():
+    ctrl, out, t = mouse_ctrl()
+    t = run(ctrl, ya_hand(), t, 0.5)
+    x = out.pos[-1][0]
+    slide(ctrl, NATURAL, t, 0.5, dx=0.1)
+    assert out.pos[-1][0] > x + 0.05
 
 
 def test_fist_does_not_hold_the_cursor():
@@ -665,6 +703,43 @@ def test_mouse_button_does_not_overlap_other_buttons():
         assert my1 > by2 or mx2 < bx1 or mx1 > bx2
 
 
+# ---- 自動記憶 -----------------------------------------------------------------
+def test_settings_are_remembered(tmp_path):
+    path = tmp_path / "AirDeck" / "settings.json"
+    store = SettingsStore(path)
+    assert store.load() == Settings()                       # 第一次：預設值
+    mine = Settings(app="pdf", pointer_scale=1.2, pinch=0.22, window_w=700, window_h=525)
+    store.save(mine)
+    assert SettingsStore(path).load() == mine
+    store.save(Settings())                                  # Reset 後恢復預設，也要記住
+    assert SettingsStore(path).load() == Settings()
+    assert path.read_text(encoding="utf-8") == "{}"         # 預設值不存，以後改預設才會跟著變
+
+
+def test_bad_settings_file_never_breaks_startup(tmp_path):
+    path = tmp_path / "settings.json"
+    for text in ("", "{oops", "[1, 2]", "null", "\x00\x01"):
+        path.write_text(text, encoding="utf-8")
+        assert SettingsStore(path).load() == Settings()
+    path.write_text('{"app": "word", "pinch": "x", "pointer_scale": 99, "window_w": true, "window_h": 600, "z": 1}',
+                    encoding="utf-8")
+    assert SettingsStore(path).load() == Settings(window_h=600)   # 只留合理的值
+
+
+def test_settings_that_cannot_be_written_do_not_crash(tmp_path):
+    (tmp_path / "file").write_text("x")
+    SettingsStore(tmp_path / "file" / "settings.json").save(Settings(pinch=0.2))
+
+
+def test_settings_written_at_most_once_per_second(tmp_path):
+    store = SettingsStore(tmp_path / "s.json")
+    store.save(Settings(pinch=0.20), now=10.0)
+    store.save(Settings(pinch=0.22), now=10.5)
+    assert SettingsStore(store.path).load().pinch == 0.20
+    store.save(Settings(pinch=0.22), now=11.1)
+    assert SettingsStore(store.path).load().pinch == 0.22
+
+
 # ---- 游標：紅框、平滑 ----------------------------------------------------------
 def scaled(lm, k):
     """把手以手腕為中心放大 k 倍（模擬手靠近鏡頭）。"""
@@ -695,11 +770,62 @@ def test_box_frozen_while_pinching():
     assert ctrl.cursor.box() == before
 
 
+@pytest.mark.parametrize("hand_size", [0.1, 0.15, 0.27, 0.45, 0.7])
+def test_first_minus_press_always_shrinks_the_box(hand_size):
+    """手離鏡頭很近、紅框已經最大時，按一下 - 也要看得出來。"""
+    cursor = Cursor(FakeOutput())
+    cursor.hand_size = hand_size
+    w, h = box_size(cursor)
+    cursor.change_scale(-1)
+    assert box_size(cursor)[0] < w * 0.95 and box_size(cursor)[1] < h * 0.95
+
+
+def test_adjust_buttons_work_by_clicking():
+    """點按鈕就能調，不用預覽視窗有鍵盤焦點。"""
+    preview = object.__new__(app_module.PreviewWindow)
+    preview.ctrl = Controller(FakeOutput())
+    preview.focus = SimpleNamespace(restore=lambda: None)
+    preview._frame_w, preview._quit = config.CAMERA_WIDTH, False
+    cursor, mouse = preview.ctrl.cursor, preview.ctrl.mouse
+    rects = dict(ui.adjust_rects(config.CAMERA_WIDTH))
+
+    def click(name):
+        x1, y1, x2, y2 = rects[name]
+        assert button_at((x1 + x2) // 2, (y1 + y2) // 2, config.CAMERA_WIDTH) == name
+        preview._on_mouse(app_module.cv2.EVENT_LBUTTONDOWN, (x1 + x2) // 2, (y1 + y2) // 2, 0, None)
+
+    click(ui.AREA_DOWN)
+    assert cursor.scale == pytest.approx(config.POINTER_SCALE - config.POINTER_SCALE_STEP)
+    click(ui.AREA_UP)
+    assert cursor.scale == pytest.approx(config.POINTER_SCALE)
+    click(ui.PINCH_DOWN)
+    assert mouse.pinch_on == pytest.approx(config.PINCH_ON - config.PINCH_ON_STEP)
+    click(ui.PINCH_UP)
+    assert mouse.pinch_on == pytest.approx(config.PINCH_ON)
+
+
+def test_reset_button_restores_defaults_without_leaving_mouse_mode():
+    ctrl, out, t = mouse_ctrl()
+    t = run(ctrl, ya_hand(), t, 0.3)
+    t = run(ctrl, PINCH_L, t, 0.3)
+    ctrl.cursor.change_scale(-3)
+    ctrl.mouse.change_pinch(+3)
+    preview = object.__new__(app_module.PreviewWindow)
+    preview.ctrl, preview._frame_w, preview._quit = ctrl, config.CAMERA_WIDTH, False
+    preview.focus = SimpleNamespace(restore=lambda: None)
+    x1, y1, x2, y2 = ui.reset_rect(config.CAMERA_WIDTH)
+    preview._on_mouse(app_module.cv2.EVENT_LBUTTONDOWN, (x1 + x2) // 2, (y1 + y2) // 2, 0, None)
+    assert (ctrl.cursor.scale, ctrl.mouse.pinch_on) == (config.POINTER_SCALE, config.PINCH_ON)
+    assert not ctrl.cursor.relative and ctrl.mouse_mode
+    assert out.mouse == ["down", "up"]          # 捏著時按 Reset，左鍵不會卡住
+    assert x2 < mouse_rect(config.CAMERA_WIDTH)[0]
+
+
 def test_scale_keys_clamp():
     cursor = Cursor(FakeOutput())
     w = box_size(cursor)[0]
     cursor.change_scale(-1)
-    assert cursor.scale == pytest.approx(0.9) and box_size(cursor)[0] < w
+    assert cursor.scale == pytest.approx(config.POINTER_SCALE - config.POINTER_SCALE_STEP) and box_size(cursor)[0] < w
     for _ in range(30):
         cursor.change_scale(+1)
     assert cursor.scale == config.POINTER_SCALE_MAX

@@ -112,6 +112,15 @@ class Controller:
         self.message_t = time.time()
         log(f"滑鼠模式 {'開啟（簡報手勢暫停）' if on else '關閉（回到簡報手勢）'}")
 
+    def reset_settings(self) -> None:
+        """Reset 按鈕：紅框大小、捏合鬆緊回到預設，游標重新對準紅框。模式與鎖定的手不變。"""
+        self.mouse.release()
+        self.cursor.reset()
+        self.cursor.scale = config.POINTER_SCALE
+        self.mouse.pinch_on = config.PINCH_ON
+        self.message_t = time.time()
+        log("已恢復預設：紅框大小、捏合鬆緊、游標位置")
+
     def shutdown(self) -> None:
         """程式結束前呼叫：確保沒有按住的滑鼠鍵。"""
         self.mouse.release()

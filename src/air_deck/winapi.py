@@ -29,6 +29,16 @@ def powerpoint_presenting() -> bool | None:
     return any(_user32().FindWindowW(c, None) for c in SLIDESHOW_WINDOW_CLASSES)
 
 
+def disable_ime() -> None:
+    """關掉這個執行緒的輸入法，要在建立視窗之前呼叫。
+
+    不關的話，中文輸入法（例如注音）會先攔走按鍵，預覽視窗的 m、-、[ 等快捷鍵都收不到。
+    只影響 Air Deck 自己的視窗。
+    """
+    if IS_WINDOWS:
+        ctypes.WinDLL("imm32").ImmDisableIME(0)
+
+
 class FocusKeeper:
     """記住上一個不是預覽視窗的前景視窗（通常是簡報），點完預覽視窗後把焦點還回去。"""
 

@@ -10,6 +10,7 @@
 中指捏合要等放開（右鍵）或移動（捲動）才知道是哪一種。
 
 比 YA = 游標停住，像觸控板抬起手指：比著 YA 把手移到舒服的位置，放開後游標從原地接著走。
+收回 YA 後 YA_CLICK_LOCK_SECONDS 秒內不能點擊，避免收手的動作被當成捏合。
 
 設計重點
   其他手指：伸直、彎曲都可以，不影響判斷
@@ -62,7 +63,7 @@ class MouseMode:
     def change_pinch(self, step: int) -> None:
         """預覽視窗的 [ / ] 鍵：-1 要捏得更緊才算（避免誤點），+1 比較鬆（比較容易點到）。"""
         self.pinch_on = self._clamp_pinch(self.pinch_on + step * config.PINCH_ON_STEP)
-        log(f"捏合鬆緊 {self.pinch_on}（下次可用 --pinch {self.pinch_on} 啟動）")
+        log(f"捏合鬆緊 {self.pinch_on}（已記住）")
 
     def _reset(self) -> None:
         self.finger: int | None = None  # 正捏著哪根手指（INDEX_TIP / MIDDLE_TIP）
@@ -75,6 +76,10 @@ class MouseMode:
         self.settle_until = 0.0         # 放開後游標停住到什麼時候
         self.last_seen: float | None = None
         self._unsure: list[dict[int, float]] = []  # 食指、中指都很近、還分不出來的幀
+        self._ya_frames = 0
+        self._hold_start = 0.0
+        self.click_locked_until = 0.0   # YA 剛收回，這個時間之前不能點擊
+        self.click_locked = False
         self.holding = False            # 比 YA 中，游標停住
         self._curl: deque[float] = deque(maxlen=5)  # 最近幾幀無名指、小指伸出多少
         self._open_frames = 0           # 連續幾幀看起來放開了
@@ -87,9 +92,11 @@ class MouseMode:
 
     @property
     def state(self) -> str:
-        """HOLD（YA 停住）/ MOVE / AIM（準備捏，游標放慢）/ LEFT / DRAG / RIGHT / SCROLL。"""
+        """HOLD（YA 停住）/ WAIT（YA 剛收回，還不能點擊）/ MOVE / AIM（準備捏，游標放慢）/ LEFT / DRAG / RIGHT / SCROLL。"""
         if self.holding:
             return "HOLD"
+        if self.click_locked:
+            return "WAIT"
         if self.finger is None:
             return "AIM" if self.speed < 0.8 else "MOVE"
         if self.finger == INDEX_TIP:
@@ -125,8 +132,10 @@ class MouseMode:
                 self._on_hold(hand, now)
             return
 
-        if is_ya(lm, self.holding):
+        self._ya_frames = self._ya_frames + 1 if is_ya(lm, self.holding) else 0
+        if self._ya_frames >= config.YA_FRAMES:
             if not self.holding:
+                self._hold_start = now
                 self.cursor.rewind(now)  # 抵消換手形帶來的偏移
                 self.cursor.relative = True
                 self.holding, self._unsure = True, []
@@ -136,8 +145,17 @@ class MouseMode:
             self.holding = False
             self.anchor, self.scale = hand, hand_scale(lm)
             self.settle_until = now + config.SETTLE_SECONDS
+            if now - self._hold_start >= config.YA_MIN_HOLD:
+                self.click_locked_until = now + config.YA_CLICK_LOCK_SECONDS
         self._update_speed(lm, dt)
-        finger = self._pick_finger(lm)
+        self.click_locked = now < self.click_locked_until
+        if self.click_locked:
+            # 鎖住時一直當作「還沒張開」：時間到了手指還捏著也不會點，要張開再捏
+            self.armed = dict.fromkeys(self.armed, False)
+            self._unsure = []
+            finger = None
+        else:
+            finger = self._pick_finger(lm)
         if finger is not None:
             self._on_press(finger, lm, hand, now)
         elif self._unsure or leaving:

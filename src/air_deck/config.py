@@ -58,7 +58,7 @@ LOCK_LOST_TIMEOUT = 3.0    # 鎖定的手消失超過幾秒就解除鎖定
 # 感應範圍（預覽畫面的紅框）：手在框內移動就能涵蓋整個螢幕。
 # 紅框大小跟著手掌大小變：手離鏡頭近（看起來大）框就大，遠就小，站多遠移動的距離都差不多
 POINTER_PALMS = 4.5        # 紅框寬度 = 幾個手掌長（越小越靈敏、手移動越少）
-POINTER_SCALE = 1.0        # 整體倍率（預覽視窗按 - / + 或 --pointer-scale 調整）
+POINTER_SCALE = 1.5        # 整體倍率（預覽視窗按 - / + 或 --pointer-scale 調整）
 POINTER_SCALE_MIN, POINTER_SCALE_MAX, POINTER_SCALE_STEP = 0.5, 2.0, 0.1
 POINTER_BOX_MIN, POINTER_BOX_MAX = 0.15, 0.9  # 紅框寬、高佔攝影機畫面的比例上下限
 DEFAULT_HAND_SIZE = 0.15   # 還沒看到手時假設的手掌長（畫面高度比例）
@@ -95,6 +95,9 @@ AIM_START, AIM_FULL = 0.15, 0.6  # 進度超過 AIM_START 開始放慢，到 AIM
 AIM_SPEED = 0.35           # 最慢時是平常速度的幾倍（越小越慢）
 AIM_ADAPT_SECONDS = 8.0    # 多久適應新的放鬆手形（太短的話，彎著瞄準太久會自己變快）
 YA_SPREAD = 0.35           # 比 YA 停住游標：食指尖與中指尖的距離 / 手掌大小 > 此值（像觸控板抬起手指）
+YA_FRAMES = 3              # 連續幾幀是 YA 才算（捏合途中會有一瞬間像 YA）
+YA_MIN_HOLD = 0.3          # YA 停住超過幾秒，收回時才鎖住點擊
+YA_CLICK_LOCK_SECONDS = 1.0  # YA 收回後幾秒內不能點擊（收手時拇指會掃過指尖，很像捏了一下）
 FIST_CLOSING = 0.15        # 無名指、小指在約 0.13 秒內縮這麼多 = 正在握拳，先不判定點擊
 MOVE_START = 0.12          # 捏著移動幾個手掌長，才從點擊變成拖移 / 捲動
 RELEASE_FRAMES_MOVING = 2  # 拖移 / 捲動中，連續幾幀放開才算放開

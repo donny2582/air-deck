@@ -76,6 +76,8 @@ config ← gestures ← hand_lock
 | | `INDEX_APART` | 捏中指時食指要離拇指、中指多遠才算 |
 | | `PINCH_REACH_ON/OFF` | 指尖要伸出指根多少（跟握拳區分） |
 | | `AIM_START`、`AIM_FULL`、`AIM_SPEED`、`AIM_ADAPT_SECONDS` | 準備捏時游標放慢：手指彎多少開始慢、多少最慢、最慢幾倍速、多久適應放鬆的手形 |
+| | `YA_FRAMES`、`YA_MIN_HOLD` | YA 要連續幾幀才算、停住多久以上收回時才鎖住點擊 |
+| | `YA_CLICK_LOCK_SECONDS` | 收回 YA 後幾秒內不能點擊（防止收手時誤觸） |
 | | `YA_SPREAD`、`FIST_CLOSING` | 比 YA 停住游標時兩指要張開多少；手指縮多快算正在握起來（先不判定點擊） |
 | | `MOVE_START` | 捏著移動多少才從點擊變成拖移 / 捲動 |
 | | `RELEASE_FRAMES_MOVING`、`LOST_GRACE` | 拖移中要連續幾幀放開才算放開、手沒偵測到幾秒內當作沒事 |
@@ -161,6 +163,7 @@ config ← gestures ← hand_lock
 | `set_mouse_mode(on)` | 開 / 關滑鼠模式；開啟時先關雷射筆、清掉揮手軌跡，關閉時放開按住的左鍵 |
 | `toggle_presenting()` / `toggle_pause()` | 預覽視窗的 `s` 鍵、空白鍵（暫停時也會放開左鍵） |
 | `reset_hand()` | 手消失或換手時，清掉手勢狀態並放開左鍵（滑鼠模式中短暫不見時先不清，見 `tolerate_lost`） |
+| `reset_settings()` | `Reset` 按鈕 / `r` 鍵：紅框、捏合鬆緊回預設，游標重新對準紅框 |
 | `shutdown()` | 程式結束前呼叫，確保沒有按住的滑鼠鍵 |
 | `mouse_mode` / `mouse` / `cursor` | 是否在滑鼠模式、`MouseMode` 物件、`Cursor` 物件（雷射筆與滑鼠模式共用） |
 | `profile` | 目前版本的 `AppProfile` |
@@ -221,8 +224,16 @@ config ← gestures ← hand_lock
 | `_on_press()` / `_on_hold()` / `_on_release()` | 捏下去、捏著、放開時做的事 |
 | `tolerate_lost(now)` | 手剛不見（`LOST_GRACE` 內）回傳 True，先維持原狀，拖移才不會斷 |
 | `release()` | 左鍵按著就放開，並清掉狀態；手不見、關模式、暫停、結束時都會呼叫 |
-| `pinching` / `finger` / `state` | 是否捏著、捏著哪根手指、目前狀態 `MOVE` / `HOLD` / `AIM` / `LEFT` / `DRAG` / `RIGHT` / `SCROLL` |
+| `pinching` / `finger` / `state` | 是否捏著、捏著哪根手指、目前狀態 `MOVE` / `HOLD` / `WAIT` / `AIM` / `LEFT` / `DRAG` / `RIGHT` / `SCROLL` |
 | `last_action_t` | 上次動作的時間，預覽畫面顯示 `ACTION!` 用 |
+
+### `settings.py` — 自動記憶
+| 名稱 | 功能 |
+|---|---|
+| `Settings` | 會記住的值：版本、紅框倍率、捏合鬆緊、預覽視窗大小。要多記一個值就加一個欄位，並在 `_valid()` 檢查範圍、在 `app.py` 的 `current_settings()` 填入 |
+| `SettingsStore.load()` | 讀取上次的設定；檔案壞掉或值不合理就用預設值 |
+| `SettingsStore.save(current, now)` | 有改變才寫檔，每秒最多一次；跟預設值一樣的不存 |
+| `default_path()` | `%APPDATA%\AirDeck\settings.json`，環境變數 `AIR_DECK_SETTINGS` 可以改（測試用） |
 
 ### `winapi.py` — Windows 專用功能
 在其他作業系統上呼叫不會出錯，只是什麼都不做。
@@ -231,6 +242,7 @@ config ← gestures ← hand_lock
 |---|---|
 | `set_dpi_aware()` | 讓游標座標對應實際解析度，不受 Windows 顯示縮放影響 |
 | `powerpoint_presenting()` | 找 PowerPoint 放映視窗（class `screenClass`）判斷是否在放映 |
+| `disable_ime()` | 關掉 Air Deck 視窗的中文輸入法，否則快捷鍵會被注音等輸入法攔走 |
 | `FocusKeeper` | 記住上一個「不是預覽視窗」的前景視窗；點了預覽視窗的按鈕後，用 `restore()` 把焦點還給簡報，按鍵才送得過去 |
 
 ### `model.py` — 手部模型
@@ -245,11 +257,13 @@ OpenCV 的字型不支援中文，所以畫面上只有英文，中文訊息印�
 | `button_rects(w)` | 右上角版本按鈕的位置，依 `PROFILES` 自動排列 |
 | `quit_rect(w)` | 紅色 `Quit` 結束按鈕的位置（版本按鈕下面一排、靠右） |
 | `mouse_rect(w)` | `Mouse` 滑鼠模式按鈕的位置（`Quit` 左邊） |
+| `reset_rect(w)` | `Reset` 恢復預設按鈕的位置（`Mouse` 左邊） |
+| `adjust_rects(w)` | `Area`（紅框大小）、`Pinch`（捏合鬆緊）的 - / + 按鈕位置 |
 | `button_at(x, y, w)` | 滑鼠點到哪個按鈕：版本按鈕回傳版本代號，另外有 `MOUSE`、`QUIT` |
 | `draw_buttons()` | 畫按鈕：目前的版本是綠色，`Mouse` 開啟時是藍色，`Quit` 是紅色 |
 | `draw_hand()` | 畫手部骨架：被鎖定的手是橘色，其他是灰色 |
 | `draw_pinch()` | 滑鼠模式捏到時在指尖畫圓點：食指藍色、中指橘色 |
-| `draw()` | **每幀呼叫**：畫按鈕、骨架、左上狀態文字（滑鼠模式時顯示 `MOUSE (MOVE/HOLD/AIM/LEFT/DRAG/RIGHT/SCROLL)`）、左下停住進度、右下鎖定狀態、雷射筆 / 滑鼠模式紅框（跟著手的大小變，`FPS` 後面顯示倍率 `Area x1.0`）、`ACTION!` 提示 |
+| `draw()` | **每幀呼叫**：畫按鈕、骨架、左上狀態文字（滑鼠模式時顯示 `MOUSE (MOVE/HOLD/WAIT/AIM/LEFT/DRAG/RIGHT/SCROLL)`）、左下停住進度、右下鎖定狀態、雷射筆 / 滑鼠模式紅框（跟著手的大小變，`FPS` 後面顯示倍率 `Area x1.5`）、`ACTION!` 提示 |
 
 ### `app.py` — 程式進入點與主迴圈
 | 名稱 | 功能 |
