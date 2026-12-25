@@ -21,7 +21,11 @@ class HandLock:
         self.just_switched = False  # 這一幀剛鎖定 / 換手
 
     def ok_progress(self, now: float) -> float:
-        return 0.0 if self.ok_start is None else min((now - self.ok_start) / config.LOCK_HOLD_SECONDS, 1.0)
+        if self.ok_start is None or self.ok_pos is None:
+            return 0.0
+        if self.locked and self.pos and math.dist(self.ok_pos, self.pos) <= config.LOCK_MAX_JUMP:
+            return 0.0  # 已經鎖定的那隻手（例如滑鼠模式的捏合很像 OK），不用顯示進度
+        return min((now - self.ok_start) / config.LOCK_HOLD_SECONDS, 1.0)
 
     def update(self, hands: list, labels: list[str | None], now: float) -> int | None:
         """回傳要拿來控制的那隻手的 index；沒鎖定或找不到就回傳 None。"""

@@ -1,8 +1,10 @@
 """手勢 -> 動作的狀態機。
 
-每一幀呼叫 update(手部關節, 時間)：
-  未放映（編輯）：只認「比讚停住 -> 開始放映」
-  放映中：食指朝上/朝下、揮手換頁；握拳結束；兩指併攏/YA 開關雷射筆
+每一幀呼叫 update(手部關節, 時間)，依序判斷（前面的成立就不往下看）：
+  1. 張開手掌停住 1.5 秒 -> 切換滑鼠模式（任何時候都有效；要離開時五指要撐開）
+  2. 滑鼠模式中：全部交給 MouseMode（點擊、拖移、捲動），簡報手勢全部停用
+  3. 未放映（編輯）：只認「比讚停住 -> 開始放映」
+  4. 放映中：食指朝上/朝下、揮手換頁；握拳結束；兩指併攏/YA 開關雷射筆
 """
 
 from __future__ import annotations
@@ -14,14 +16,16 @@ from typing import Protocol
 
 from air_deck import config
 from air_deck.apps import DEFAULT_APP, PROFILES, AppProfile
-from air_deck.gestures import Gesture, classify, four_fingers_open, palm_center, palm_size
+from air_deck.cursor import Cursor
+from air_deck.gestures import Gesture, classify, fingers_spread, four_fingers_open, palm_center, palm_size
+from air_deck.mouse_mode import MouseMode, MouseOutput
 
 PREV, NEXT = "上一頁", "下一頁"
 POINTER_ON, POINTER_OFF = "開啟雷射筆", "關閉雷射筆"
 START, END = "開始放映", "結束放映"
 
 
-class Output(Protocol):
+class Output(MouseOutput, Protocol):
     def send(self, keys: tuple[str, ...]) -> None: ...
     def move_mouse(self, nx: float, ny: float) -> None: ...
 
@@ -32,15 +36,18 @@ def log(msg: str) -> None:
 
 class Controller:
     def __init__(self, output: Output, app: str = DEFAULT_APP, swap_swipe: bool = False,
-                 swipe_scale: float = 1.0):
+                 swipe_scale: float = 1.0, pointer_scale: float = config.POINTER_SCALE,
+                 pinch_on: float = config.PINCH_ON):
         self.output = output
         self.app = app
         self.swap_swipe = swap_swipe
         self.swipe_scale = max(swipe_scale, 0.1)  # 揮手靈敏度倍率（--swipe-sensitivity）
+        self.cursor = Cursor(output, pointer_scale)  # 雷射筆、滑鼠模式共用的游標
 
         self.paused = False
         self.pointer_on = False
-        self.smooth_xy: tuple[float, float] | None = None
+        self.mouse_mode = False
+        self.mouse = MouseMode(output, self.cursor, pinch_on)
         self.last_action: dict[str, float] = {}
         self.message_t = 0.0  # 上次觸發動作的時間（預覽畫面顯示 ACTION!）
 
@@ -87,10 +94,32 @@ class Controller:
 
     def toggle_pause(self) -> None:
         self.paused = not self.paused
+        if self.paused:
+            self.mouse.release()
         print("暫停" if self.paused else "恢復")
+
+    def set_mouse_mode(self, on: bool) -> None:
+        if on == self.mouse_mode:
+            return
+        if on:
+            if self.pointer_on:
+                self.set_pointer(False)  # 雷射筆跟滑鼠模式都會動游標，先關掉
+            self.history.clear()  # 避免剛才的手部軌跡被當成揮手
+        else:
+            self.mouse.release()  # 拖移中要先放開左鍵
+        self.mouse_mode = on
+        self.cursor.reset()
+        self.message_t = time.time()
+        log(f"滑鼠模式 {'開啟（簡報手勢暫停）' if on else '關閉（回到簡報手勢）'}")
+
+    def shutdown(self) -> None:
+        """程式結束前呼叫：確保沒有按住的滑鼠鍵。"""
+        self.mouse.release()
 
     def reset_hand(self) -> None:
         """手不見了或換手：清掉手勢狀態。"""
+        self.mouse.release()
+        self.cursor.reset()
         self.history.clear()
         self.hold_start, self.hold_gesture, self.hold_done = None, None, False
         self.raw_gesture, self.raw_count, self.stable = Gesture.NONE, 0, Gesture.NONE
@@ -135,35 +164,39 @@ class Controller:
             self.last_action.pop(POINTER_OFF, None)
             if self.fire(POINTER_ON, self.profile.pointer_on):
                 self.pointer_on = True
-                self.smooth_xy = None
+                self.cursor.reset()
         else:
             self.last_action.pop(POINTER_ON, None)
             if self.fire(POINTER_OFF, self.profile.pointer_off):
                 self.pointer_on = False
 
-    def move_pointer(self, x: float, y: float) -> None:
-        m = config.POINTER_MARGIN
-        nx = min(max((x - m) / (1 - 2 * m), 0.0), 1.0)
-        ny = min(max((y - m) / (1 - 2 * m), 0.0), 1.0)
-        if self.smooth_xy is None:
-            self.smooth_xy = (nx, ny)
-        else:
-            sx, sy = self.smooth_xy
-            k = config.POINTER_SMOOTH
-            self.smooth_xy = (sx + (nx - sx) * k, sy + (ny - sy) * k)
-        self.output.move_mouse(*self.smooth_xy)
-
     # ---- 主邏輯 ----
     def update(self, lm, now: float) -> None:
         if lm is None:
-            self.reset_hand()
+            if not (self.mouse_mode and self.mouse.tolerate_lost(now)):
+                self.reset_hand()
             return
 
-        g = self._update_stable(classify(lm))
+        g = classify(lm)
+        if self.mouse_mode and g == Gesture.OPEN and (self.mouse.pinching or not fingers_spread(lm)):
+            g = Gesture.NONE  # 滑鼠模式中手放鬆張開很自然，五指用力撐開才算「要離開」
+        self._update_stable(g)
+        if not self.mouse.pinching:  # 捏著時紅框不變，游標才不會偏掉
+            self.cursor.update_hand_size(lm)
         cx, cy = palm_center(lm)
 
         self.refresh_presenting(now)
         if self.paused:
+            return
+
+        # 1. 張開手掌停住 -> 切換滑鼠模式（放映中、編輯中、滑鼠模式中都有效）
+        if self.track_hold(now, cx, cy, Gesture.OPEN, config.MOUSE_TOGGLE_SECONDS):
+            self.set_mouse_mode(not self.mouse_mode)
+            return
+
+        # 2. 滑鼠模式：簡報手勢全部不看
+        if self.mouse_mode:
+            self.mouse.update(lm, g == self.stable == Gesture.OPEN, now)
             return
 
         if not self.presenting:
@@ -176,7 +209,7 @@ class Controller:
 
         # 雷射筆模式：兩指併攏時指尖帶動游標（只剩食指時也跟著動，不換頁）
         if self.pointer_on and g in (Gesture.TWO_TOGETHER, Gesture.NONE, Gesture.INDEX_UP, Gesture.INDEX_DOWN):
-            self.move_pointer((lm[8].x + lm[12].x) / 2, (lm[8].y + lm[12].y) / 2)
+            self.cursor.move((lm[8].x + lm[12].x) / 2, (lm[8].y + lm[12].y) / 2, now)
 
         # 揮手偵測：四指張開就算（不要求拇指），中間偶爾認不出來的模糊幀也保留
         self.history.append((now, cx, cy, four_fingers_open(lm), palm_size(lm)))
@@ -203,8 +236,8 @@ class Controller:
         elif self.stable == Gesture.YA and self.pointer_on:
             self.set_pointer(False)
 
-    def _update_stable(self, g: Gesture) -> Gesture:
-        """同一個手勢連續 STABLE_FRAMES 幀才算穩定，避免抖動誤觸。回傳這一幀的原始手勢。"""
+    def _update_stable(self, g: Gesture) -> None:
+        """同一個手勢連續 STABLE_FRAMES 幀才算穩定，避免抖動誤觸。"""
         if g == self.raw_gesture:
             self.raw_count += 1
         else:
@@ -213,7 +246,6 @@ class Controller:
             self.stable = g
             if g != Gesture.NONE:
                 print(f"  手勢 {g}（模式：{'放映中' if self.presenting else '編輯'}）")
-        return g
 
     def track_hold(self, now: float, cx: float, cy: float, gesture: Gesture, seconds: float) -> bool:
         """目前穩定手勢是 gesture 且在原地停住 seconds 秒時回傳 True；每次比出只觸發一次。"""
@@ -237,7 +269,12 @@ class Controller:
     def hold_progress(self, now: float) -> float:
         if self.hold_start is None or self.hold_done or self.hold_gesture is None:
             return 0.0
-        seconds = config.POINT_HOLD_SECONDS if self.hold_gesture.startswith("INDEX") else config.HOLD_SECONDS
+        if self.hold_gesture == Gesture.OPEN:
+            seconds = config.MOUSE_TOGGLE_SECONDS
+        elif self.hold_gesture.startswith("INDEX"):
+            seconds = config.POINT_HOLD_SECONDS
+        else:
+            seconds = config.HOLD_SECONDS
         return min((now - self.hold_start) / seconds, 1.0)
 
     def detect_swipe(self, now: float) -> bool:

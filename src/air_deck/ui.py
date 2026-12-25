@@ -10,9 +10,11 @@ from air_deck import config
 from air_deck.apps import PROFILES
 from air_deck.controller import Controller
 from air_deck.hand_lock import HandLock
+from air_deck.mouse_mode import INDEX_TIP
 
 WINDOW_TITLE = "Air Deck"
-QUIT = "quit"  # button_at() 點到結束按鈕時的回傳值
+QUIT = "quit"    # button_at() 點到結束按鈕時的回傳值
+MOUSE = "mouse"  # button_at() 點到滑鼠模式按鈕時的回傳值
 BUTTON_W, BUTTON_H, BUTTON_GAP, BUTTON_MARGIN = 76, 34, 6, 10
 
 # 21 個關節的連線，用來在預覽畫面畫骨架
@@ -24,7 +26,7 @@ HAND_CONNECTIONS = [
     (13, 17), (17, 18), (18, 19), (19, 20), (0, 17),
 ]
 
-GREEN, ORANGE, RED, WHITE = (0, 255, 0), (0, 165, 255), (0, 0, 255), (255, 255, 255)
+GREEN, ORANGE, RED, BLUE, WHITE = (0, 255, 0), (0, 165, 255), (0, 0, 255), (255, 120, 0), (255, 255, 255)
 FONT = cv2.FONT_HERSHEY_SIMPLEX
 
 
@@ -45,9 +47,15 @@ def quit_rect(w: int) -> tuple[int, int, int, int]:
     return (w - BUTTON_MARGIN - BUTTON_W, y1, w - BUTTON_MARGIN, y1 + BUTTON_H)
 
 
+def mouse_rect(w: int) -> tuple[int, int, int, int]:
+    """滑鼠模式按鈕：結束按鈕左邊。"""
+    x1, y1, _, y2 = quit_rect(w)
+    return (x1 - BUTTON_GAP - BUTTON_W, y1, x1 - BUTTON_GAP, y2)
+
+
 def button_at(x: int, y: int, w: int) -> str | None:
-    """滑鼠點在哪個按鈕上：版本按鈕回傳 app id，結束按鈕回傳 QUIT，都沒有回傳 None。"""
-    for name, (x1, y1, x2, y2) in [*button_rects(w), (QUIT, quit_rect(w))]:
+    """滑鼠點在哪個按鈕上：版本按鈕回傳 app id，另外有 MOUSE、QUIT，都沒有回傳 None。"""
+    for name, (x1, y1, x2, y2) in [*button_rects(w), (MOUSE, mouse_rect(w)), (QUIT, quit_rect(w))]:
         if x1 <= x <= x2 and y1 <= y <= y2:
             return name
     return None
@@ -61,10 +69,11 @@ def _draw_button(frame, rect, label: str, fill) -> None:
     cv2.putText(frame, label, (x1 + (x2 - x1 - tw) // 2, y1 + (y2 - y1 + th) // 2), FONT, 0.6, WHITE, 2)
 
 
-def draw_buttons(frame, current_app: str) -> None:
+def draw_buttons(frame, current_app: str, mouse_on: bool = False) -> None:
     w = frame.shape[1]
     for app, rect in button_rects(w):
         _draw_button(frame, rect, PROFILES[app].button, (0, 160, 0) if app == current_app else (60, 60, 60))
+    _draw_button(frame, mouse_rect(w), "Mouse", (200, 120, 0) if mouse_on else (60, 60, 60))
     _draw_button(frame, quit_rect(w), "Quit", (0, 0, 180))
 
 
@@ -77,12 +86,22 @@ def draw_hand(frame, lm, color) -> None:
         cv2.circle(frame, p, 3, WHITE, -1)
 
 
+def draw_pinch(frame, lm, finger: int) -> None:
+    """捏著時在指尖畫圓點：食指（左鍵）藍色、中指（右鍵 / 捲動）橘色，看得出有沒有捏到。"""
+    h, w = frame.shape[:2]
+    center = (int((lm[4].x + lm[finger].x) / 2 * w), int((lm[4].y + lm[finger].y) / 2 * h))
+    cv2.circle(frame, center, 14, BLUE if finger == INDEX_TIP else ORANGE, -1)
+    cv2.circle(frame, center, 14, WHITE, 2)
+
+
 def draw(frame, hands, active: int | None, lock: HandLock, ctrl: Controller, fps: float) -> None:
     h, w = frame.shape[:2]
     now = time.time()
-    draw_buttons(frame, ctrl.app)
+    draw_buttons(frame, ctrl.app, ctrl.mouse_mode)
     for i, lm in enumerate(hands):
         draw_hand(frame, lm, (0, 200, 255) if i == active else (130, 130, 130))
+        if i == active and ctrl.mouse_mode and ctrl.mouse.finger is not None:
+            draw_pinch(frame, lm, ctrl.mouse.finger)
 
     # 右下：鎖定狀態與比 OK 進度
     lock_text = "lock disabled" if not lock.enabled else "LOCKED" if lock.locked else "make OK sign to lock"
@@ -92,19 +111,28 @@ def draw(frame, hands, active: int | None, lock: HandLock, ctrl: Controller, fps
     if p > 0:
         cv2.rectangle(frame, (w - 260, h - 45), (w - 260 + int(200 * p), h - 35), (255, 0, 255), -1)
 
-    # 雷射筆：手在紅框內移動就能涵蓋整個螢幕
-    if ctrl.pointer_on:
-        m = config.POINTER_MARGIN
-        cv2.rectangle(frame, (int(m * w), int(m * h)), (int((1 - m) * w), int((1 - m) * h)), RED, 1)
+    # 雷射筆 / 滑鼠模式：手在紅框內移動就能涵蓋整個螢幕
+    if ctrl.pointer_on or ctrl.mouse_mode:
+        x1, y1, x2, y2 = ctrl.cursor.box()
+        cv2.rectangle(frame, (int(x1 * w), int(y1 * h)), (int(x2 * w), int(y2 * h)), RED, 2)
 
     # 左上：狀態文字
     start_keys = "+".join(ctrl.profile.start).upper()
+    if ctrl.mouse_mode:
+        mode = f"MOUSE ({ctrl.mouse.state})"
+    elif ctrl.presenting:
+        mode = "SLIDESHOW"
+    else:
+        mode = f"EDIT (thumbs up = {start_keys})"
     status = [
         f"Gesture: {ctrl.stable}",
-        f"Mode: {'SLIDESHOW' if ctrl.presenting else f'EDIT (thumbs up = {start_keys})'}",
-        f"Pointer: {'ON' if ctrl.pointer_on else 'off'}",
-        f"FPS: {fps:.0f}",
+        f"Mode: {mode}",
+        "index=L/drag  middle=R/scroll  V=hold" if ctrl.mouse_mode
+        else f"Pointer: {'ON' if ctrl.pointer_on else 'off'}",
+        f"FPS: {fps:.0f}" + (f"   Area x{ctrl.cursor.scale:.1f} (-/+)" if ctrl.pointer_on or ctrl.mouse_mode else ""),
     ]
+    if ctrl.mouse_mode:
+        status.append(f"Pinch {ctrl.mouse.pinch_on:.2f} ([ tighter  ] looser)")
     if ctrl.paused:
         status.append("PAUSED (space)")
     for i, text in enumerate(status):
@@ -115,5 +143,5 @@ def draw(frame, hands, active: int | None, lock: HandLock, ctrl: Controller, fps
     if ratio > 0:
         cv2.rectangle(frame, (10, h - 20), (10 + int(200 * ratio), h - 10), (0, 255, 255), -1)
     # 中文訊息印在終端機，畫面上只提示有觸發
-    if now - ctrl.message_t < 1.0:
+    if now - max(ctrl.message_t, ctrl.mouse.last_action_t) < 1.0:
         cv2.putText(frame, "ACTION!", (w - 150, 120), FONT, 0.9, RED, 2)

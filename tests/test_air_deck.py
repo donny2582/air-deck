@@ -1,5 +1,7 @@
-"""不需要攝影機的單元測試：手勢判斷、按鍵設定、控制器狀態機、預覽按鈕。"""
+"""不需要攝影機的單元測試：手勢判斷、按鍵設定、控制器狀態機、滑鼠模式、預覽按鈕。"""
 
+import random
+import time
 from types import SimpleNamespace
 
 import pytest
@@ -7,8 +9,11 @@ import pytest
 from air_deck import config
 from air_deck.apps import PROFILES
 from air_deck.controller import Controller
-from air_deck.gestures import Gesture, classify, is_ok_sign
-from air_deck.ui import QUIT, button_at, button_rects, quit_rect
+from air_deck.cursor import Cursor
+from air_deck.gestures import Gesture, classify, fingers_spread, is_ok_sign, touch_ratio
+from air_deck.hand_lock import HandLock
+from air_deck.output import Glider
+from air_deck.ui import MOUSE, QUIT, button_at, button_rects, mouse_rect, quit_rect
 
 
 # ---- 假的手部關節 -------------------------------------------------------------
@@ -44,15 +49,100 @@ def index_down():
 RELAXED = hand(index=True, middle=True, ring=True)  # 不屬於任何手勢（NONE），當作「把手放下」
 
 
+def mix(a, b, k):
+    """兩個手形之間的中間狀態（k = 0 是 a，1 是 b）；模擬手指慢慢靠近、張開。"""
+    return [P(p.x + (q.x - p.x) * k, p.y + (q.y - p.y) * k) for p, q in zip(a, b)]
+
+
+def natural_hand():
+    """放鬆張開的手：手指幾乎平行、微微張開，拇指離食指有一段距離。滑鼠模式移動游標時的樣子。"""
+    lm = [P(0.5, 0.8)] * 21
+    lm[1], lm[2], lm[3], lm[4] = P(0.46, 0.77), P(0.43, 0.73), P(0.41, 0.69), P(0.385, 0.63)
+    for base, x, lean, top in ((5, 0.465, -0.010, 0.50), (9, 0.490, 0.0, 0.48), (13, 0.513, 0.006, 0.50), (17, 0.535, 0.014, 0.54)):
+        for i, k in enumerate((0, 0.45, 0.75, 1.0)):
+            lm[base + i] = P(x + lean * k, 0.65 + (top - 0.65) * k)
+    return lm
+
+
+def spread_hand():
+    """五指用力撐開：離開滑鼠模式。"""
+    lm = natural_hand()
+    for base, lean in ((5, -0.06), (9, -0.015), (13, 0.03), (17, 0.075)):
+        for i, k in enumerate((0, 0.45, 0.75, 1.0)):
+            lm[base + i] = P(lm[base].x + lean * k, lm[base + i].y)
+    lm[2], lm[3], lm[4] = P(0.42, 0.73), P(0.38, 0.70), P(0.34, 0.67)
+    return lm
+
+
+def pinch(finger, others_curled=False):
+    """拇指捏食指（8）或中指（12）；其他手指自然伸直，或彎著。"""
+    lm = natural_hand()
+    if others_curled:
+        for base in (5, 9, 13, 17):
+            if base + 3 != finger:
+                x = lm[base].x
+                lm[base + 1], lm[base + 2], lm[base + 3] = P(x, 0.60), P(x, 0.64), P(x, 0.68)
+    x = 0.440 if finger == 8 else 0.455
+    base = finger - 3
+    lm[base + 1], lm[base + 2], lm[base + 3] = P(lm[base].x - 0.005, 0.585), P(x + 0.008, 0.565), P(x, 0.575)
+    lm[3], lm[4] = P(x - 0.015, 0.63), P(x - 0.004, 0.585)
+    return lm
+
+
+def ya_hand():
+    """✌️ 食指、中指張開，無名指、小指彎著，拇指壓在無名指上。"""
+    lm = natural_hand()
+    for base, lean in ((5, -0.045), (9, 0.03)):
+        for i, k in enumerate((0, 0.45, 0.75, 1.0)):
+            lm[base + i] = P(lm[base].x + lean * k, lm[base + i].y)
+    for base in (13, 17):
+        x = lm[base].x
+        lm[base + 1], lm[base + 2], lm[base + 3] = P(x, 0.60), P(x, 0.64), P(x, 0.68)
+    lm[2], lm[3], lm[4] = P(0.44, 0.73), P(0.47, 0.69), P(0.505, 0.665)
+    return lm
+
+
+NATURAL, SPREAD = natural_hand(), spread_hand()
+PINCH_L, PINCH_R = pinch(8), pinch(12)
+
+
+def ok_sign():
+    lm = hand(middle=True, ring=True, pinky=True)
+    lm[4] = lm[8] = P(0.47, 0.6)
+    return lm
+
+
+OPEN = hand(index=True, middle=True, ring=True, pinky=True, thumb_up=True)
+TWO = hand(index=True, middle=True)  # 兩指併攏：簡報模式的雷射筆
+
+
+def moved(lm, dx=0.0, dy=0.0):
+    return [P(p.x + dx, p.y + dy) for p in lm]
+
+
 class FakeOutput:
     def __init__(self):
-        self.sent: list[tuple[str, ...]] = []
+        self.sent: list[tuple[str, ...]] = []  # 送出的按鍵
+        self.mouse: list = []                  # 滑鼠事件：("click", "right")、"down"、"up"、("scroll", n)
+        self.pos: list[tuple[float, float]] = []  # 游標走過的位置（螢幕比例）
 
     def send(self, keys):
         self.sent.append(keys)
 
     def move_mouse(self, nx, ny):
-        pass
+        self.pos.append((nx, ny))
+
+    def click(self, button="left"):
+        self.mouse.append(("click", button))
+
+    def mouse_down(self):
+        self.mouse.append("down")
+
+    def mouse_up(self):
+        self.mouse.append("up")
+
+    def scroll(self, steps):
+        self.mouse.append(("scroll", steps))
 
 
 def run(ctrl, lm, t0, seconds, fps=30):
@@ -77,10 +167,14 @@ def test_classify(lm, expected):
 
 
 def test_ok_sign():
-    lm = hand(middle=True, ring=True, pinky=True)
-    lm[4] = lm[8] = P(0.47, 0.6)
-    assert is_ok_sign(lm)
+    assert is_ok_sign(ok_sign())
     assert not is_ok_sign(hand())
+
+
+def test_spread_hand_is_not_a_relaxed_hand():
+    assert classify(NATURAL) == classify(SPREAD) == Gesture.OPEN
+    assert fingers_spread(SPREAD) and not fingers_spread(NATURAL)
+    assert not fingers_spread(PINCH_L)
 
 
 # ---- 按鍵設定 -----------------------------------------------------------------
@@ -171,3 +265,490 @@ def test_quit_button():
     # 不能跟版本按鈕重疊
     for _, (bx1, by1, bx2, by2) in button_rects(w):
         assert y1 > by2 or x2 < bx1 or x1 > bx2
+
+
+# ---- 滑鼠模式 -----------------------------------------------------------------
+FPS = 30
+
+
+def mouse_ctrl(app="ppt", presenting=True):
+    """已經在滑鼠模式、手放鬆張開 1 秒的控制器。"""
+    out = FakeOutput()
+    ctrl = Controller(out, app=app)
+    if presenting:
+        ctrl.toggle_presenting()
+    ctrl.set_mouse_mode(True)
+    t = run(ctrl, NATURAL, 0.0, 1.0)
+    out.mouse.clear()
+    return ctrl, out, t
+
+
+def tap(ctrl, shape, t, held=0.1, noise=None):
+    """捏一下再放開：手指靠近 2 幀 -> 捏著 -> 張開 2 幀 -> 放鬆。"""
+    frames = [0.35, 0.7] + [1.0] * max(int(held * FPS), 1) + [0.6, 0.25] + [0.0] * 4
+    for k in frames:
+        t += 1 / FPS
+        lm = mix(NATURAL, shape, k)
+        ctrl.update([P(p.x + noise(), p.y + noise()) for p in lm] if noise else lm, t)
+    return t
+
+
+def slide(ctrl, lm, t, seconds, dx=0.0, dy=0.0):
+    """保持手形，在 seconds 秒內平移 (dx, dy)；回傳 (結束時間, 移動後的手)。"""
+    n = int(seconds * FPS)
+    for i in range(1, n + 1):
+        t += 1 / FPS
+        ctrl.update(moved(lm, dx * i / n, dy * i / n), t)
+    return t, moved(lm, dx, dy)
+
+
+@pytest.mark.parametrize("curled", [False, True])
+def test_index_pinch_is_left_click(curled):
+    """其他三指伸直（很像 OK）或彎著都要能點。"""
+    ctrl, out, t = mouse_ctrl()
+    tap(ctrl, pinch(8, curled), t)
+    assert out.mouse == ["down", "up"]
+
+
+@pytest.mark.parametrize("curled", [False, True])
+@pytest.mark.parametrize("held", [0.1, 1.5])
+def test_middle_pinch_is_right_click(curled, held):
+    ctrl, out, t = mouse_ctrl()
+    tap(ctrl, pinch(12, curled), t, held)
+    assert out.mouse == [("click", "right")]
+
+
+def test_left_button_goes_down_as_soon_as_fingers_touch():
+    ctrl, out, t = mouse_ctrl()
+    ctrl.update(PINCH_L, t + 1 / FPS)
+    assert out.mouse == ["down"] and ctrl.mouse.state == "LEFT"
+
+
+def test_clicks_survive_noisy_landmarks():
+    """關節位置有雜訊時：每捏一次剛好一個點擊，左右鍵不會搞混。"""
+    rng = random.Random(7)
+    ctrl, out, t = mouse_ctrl()
+    for i in range(200):
+        left = i % 2 == 0
+        out.mouse.clear()
+        t = tap(ctrl, pinch(8 if left else 12, rng.random() < 0.5), t, rng.uniform(0.07, 0.4),
+                noise=lambda: rng.gauss(0, 0.002))
+        assert out.mouse == (["down", "up"] if left else [("click", "right")]), i
+
+
+@pytest.mark.parametrize("finger", [8, 12])
+def test_getting_ready_to_pinch_never_clicks(finger):
+    """手指彎到快碰到、停在那裡、再張開：只放慢，不點擊。"""
+    rng = random.Random(finger)
+    for k in (0.5, 0.7, 0.78):
+        ctrl, out, t = mouse_ctrl()
+        for _ in range(20):
+            for step in [k / 2] + [k] * 30 + [k / 2, 0, 0]:
+                t += 1 / FPS
+                lm = mix(NATURAL, pinch(finger), step)
+                ctrl.update([P(p.x + rng.gauss(0, 0.001), p.y + rng.gauss(0, 0.001)) for p in lm], t)
+        assert out.mouse == [], k
+
+
+def test_pinch_tightness_keys():
+    loose = mix(NATURAL, PINCH_L, 0.8)
+    ctrl, out, t = mouse_ctrl()
+    t = run(ctrl, loose, t, 0.2)
+    assert out.mouse == []
+    for _ in range(4):
+        ctrl.mouse.change_pinch(+1)
+    t = run(ctrl, NATURAL, t, 0.3)
+    run(ctrl, loose, t, 0.2)
+    assert out.mouse == ["down"]
+    for _ in range(50):
+        ctrl.mouse.change_pinch(-1)
+    assert ctrl.mouse.pinch_on == config.PINCH_ON_MIN
+
+
+def test_pinch_always_ends_in_a_click_even_if_loose_or_ambiguous():
+    """游標停住就一定要有結果：沒捏緊、另一根手指也很近、捏得很快，都要點得到。"""
+    def both_near(finger):
+        lm, other = pinch(finger), 20 - finger
+        lm[other - 1] = P(lm[4].x + 0.02, lm[4].y - 0.03)
+        lm[other] = P(lm[4].x + 0.028, lm[4].y - 0.004)   # 另一根手指離拇指也很近
+        return lm
+
+    for finger, want in ((8, ["down", "up"]), (12, [("click", "right")])):
+        for shape in (mix(NATURAL, pinch(finger), 0.9), both_near(finger)):
+            if shape[8] != pinch(finger)[8] and finger == 12 and touch_ratio(shape, 8) < config.INDEX_APART:
+                want = ["down", "up"]   # 食指也貼著拇指：一律當左鍵
+            for frames in (1, 2, 3, 6):
+                ctrl, out, t = mouse_ctrl()
+                t = run(ctrl, shape, t, frames / FPS + 1e-6)
+                run(ctrl, NATURAL, t, 0.3)
+                assert out.mouse == want, (finger, frames)
+
+
+def test_ya_works_like_lifting_a_finger_off_a_touchpad():
+    ctrl, out, t = mouse_ctrl()
+    ya = ya_hand()
+
+    def morph(a, b, dx, t):
+        for k in (0.25, 0.5, 0.75, 1.0, 1.0):
+            t += 1 / FPS
+            ctrl.update(moved(mix(a, b, k), dx=dx), t)
+        return t
+
+    xs = [out.pos[-1][0]]
+    for _ in range(3):                                      # 手每次只往右移一小段，比 YA 移回來再繼續
+        t, _ = slide(ctrl, NATURAL, t, 0.4, dx=0.06)
+        t = morph(NATURAL, ya, 0.06, t)
+        assert ctrl.mouse.state == "HOLD"
+        x = out.pos[-1][0]
+        t, _ = slide(ctrl, moved(ya, dx=0.06), t, 0.4, dx=-0.06)
+        assert out.pos[-1][0] == x                          # 比著 YA 移動手，游標不動
+        t = morph(ya, NATURAL, 0.0, t)
+        t = run(ctrl, NATURAL, t, 0.4)
+        assert out.pos[-1][0] == pytest.approx(x, abs=0.01)  # 放開也不會跳
+        xs.append(x)
+    assert xs[1] > xs[0] + 0.05 and xs[2] > xs[1] + 0.05 and xs[3] >= min(xs[2] + 0.05, 0.99)
+    assert out.mouse == [] and out.sent == [] and ctrl.mouse_mode
+
+
+def test_click_right_after_ya_lands_where_the_cursor_was_held():
+    ctrl, out, t = mouse_ctrl()
+    t = run(ctrl, ya_hand(), t, 0.5)
+    held = out.pos[-1]
+    for k in (0.4, 0.8, 1.0, 1.0):
+        t += 1 / FPS
+        ctrl.update(mix(ya_hand(), pinch(8, True), k), t)
+    run(ctrl, NATURAL, t, 0.2)
+    assert out.mouse == ["down", "up"] and out.pos[-1] == pytest.approx(held, abs=0.01)
+
+
+def test_fist_does_not_hold_the_cursor():
+    ctrl, out, t = mouse_ctrl()
+    t = run(ctrl, hand(), t, 0.5)
+    assert ctrl.mouse.state != "HOLD" and not ctrl.cursor.relative
+    x = out.pos[-1][0]
+    slide(ctrl, hand(), t, 0.4, dx=0.06)
+    assert out.pos[-1][0] > x + 0.05 and out.mouse == [] and out.sent == []
+
+
+@pytest.mark.parametrize("shape", [hand(), ya_hand()])
+@pytest.mark.parametrize("frames", [2, 3, 5, 8, 12, 18])
+def test_changing_to_fist_or_ya_never_clicks(frames, shape):
+    rng = random.Random(frames)
+    ctrl, out, t = mouse_ctrl()
+    for _ in range(100):
+        for a, b in ((NATURAL, shape), (shape, NATURAL)):
+            for i in range(frames + 8):
+                t += 1 / FPS
+                lm = mix(a, b, min((i + 1) / frames, 1.0))
+                ctrl.update([P(p.x + rng.gauss(0, 0.002), p.y + rng.gauss(0, 0.002)) for p in lm], t)
+    assert out.mouse == []
+
+
+def test_middle_pinch_needs_index_apart():
+    def middle_with_index_at(dx, dy):
+        lm = pinch(12)
+        lm[7], lm[8] = P(lm[12].x + dx, lm[12].y + dy - 0.02), P(lm[12].x + dx, lm[12].y + dy)
+        return lm
+
+    # 拇指離中指比較近，但食指也貼著：角度造成的，其實是左鍵
+    left = middle_with_index_at(-0.025, -0.005)
+    assert touch_ratio(left, 12) < touch_ratio(left, 8)
+    # 食指貼著中指、但離拇指還遠：都不算
+    unclear = pinch(12)
+    unclear[4] = P(unclear[12].x, unclear[12].y + 0.045)
+    unclear[7], unclear[8] = P(unclear[12].x, 0.53), P(unclear[12].x, unclear[12].y - 0.04)
+    for shape, want in ((left, ["down", "up"]), (unclear, []), (pinch(12), [("click", "right")])):
+        ctrl, out, t = mouse_ctrl()
+        t = run(ctrl, shape, t, 0.3)
+        run(ctrl, NATURAL, t, 0.3)
+        assert out.mouse == want
+
+
+def test_double_click_lands_on_the_same_point():
+    ctrl, out, t = mouse_ctrl()
+    marks = []
+    out.mouse_down = lambda: marks.append(out.pos[-1])
+    t = tap(ctrl, PINCH_L, t)
+    tap(ctrl, moved(PINCH_L, 0.004, 0.003), t)  # 第二下手有點晃
+    assert len(marks) == 2 and marks[0] == marks[1]
+
+
+def test_click_undoes_the_drift_caused_by_closing_fingers():
+    ctrl, out, t = mouse_ctrl()
+    before = out.pos[-1]
+    for i, k in enumerate((0.3, 0.6, 1.0)):     # 手指靠近時整隻手被帶著往下掉一點
+        t += 1 / FPS
+        ctrl.update(moved(mix(NATURAL, PINCH_L, k), dy=0.0015 * (i + 1)), t)
+    assert out.mouse == ["down"]
+    assert out.pos[-1] == pytest.approx(before, abs=1e-3)
+
+
+def test_pinch_and_move_is_drag_without_jump():
+    ctrl, out, t = mouse_ctrl()
+    t = run(ctrl, PINCH_L, t, 0.2)
+    start = out.pos[-1]
+    t, lm = slide(ctrl, PINCH_L, t, 0.5, dx=0.12)
+    assert out.mouse == ["down"] and ctrl.mouse.state == "DRAG"
+    path = [start, *out.pos[out.pos.index(start):]]
+    steps = [b[0] - a[0] for a, b in zip(path, path[1:])]
+    assert out.pos[-1][0] > start[0] + 0.1
+    assert min(steps) >= -1e-9 and max(steps) < 0.05   # 一路往右，沒有跳一大步
+    run(ctrl, moved(NATURAL, dx=0.12), t, 0.2)
+    assert out.mouse == ["down", "up"]                 # 放開就結束，不會多點一下
+
+
+@pytest.mark.parametrize("shape", [PINCH_L, PINCH_R])
+def test_cursor_slows_down_while_getting_ready_to_pinch(shape):
+    def travel(k):
+        ctrl, out, t = mouse_ctrl()
+        lm = mix(NATURAL, shape, k)
+        t = run(ctrl, lm, t, 0.3)
+        x = out.pos[-1][0]
+        t, lm = slide(ctrl, lm, t, 0.5, dx=0.08)
+        assert out.mouse == []
+        return out.pos[-1][0] - x, ctrl, out, t
+
+    normal, bent, ready = travel(0)[0], travel(0.3)[0], travel(0.55)
+    assert ready[0] < bent < normal * 0.9
+    assert ready[0] < normal * 0.4 and ready[1].mouse.state == "AIM"
+    _, ctrl, out, t = ready
+    x = out.pos[-1][0]
+    t = run(ctrl, moved(NATURAL, dx=0.08), t, 0.3)     # 手指張開：游標不會跳，速度恢復
+    assert abs(out.pos[-1][0] - x) < 0.03 and ctrl.mouse.speed > 0.95
+
+
+def test_noise_or_curled_fingers_do_not_slow_cursor():
+    rng = random.Random(5)
+    ctrl, out, t = mouse_ctrl()
+    for lm in (NATURAL, hand(index=True), hand()):
+        for i in range(60):
+            t += 1 / FPS
+            ctrl.update([P(p.x + rng.gauss(0, 0.002), p.y + rng.gauss(0, 0.002)) for p in lm], t)
+            assert i < 15 or ctrl.mouse.speed > 0.8
+
+
+def test_small_shake_while_pinching_does_not_drag():
+    ctrl, out, t = mouse_ctrl()
+    t = run(ctrl, PINCH_L, t, 0.1)
+    n = len(out.pos)
+    slide(ctrl, PINCH_L, t, 0.3, dx=0.01)
+    assert ctrl.mouse.state == "LEFT" and len(out.pos) == n
+
+
+def test_drag_survives_short_detection_loss():
+    ctrl, out, t = mouse_ctrl()
+    t = run(ctrl, PINCH_L, t, 0.1)
+    t, lm = slide(ctrl, PINCH_L, t, 0.3, dx=0.1)
+    for _ in range(4):                      # 動太快，約 0.13 秒沒偵測到手
+        t += 1 / FPS
+        ctrl.update(None, t)
+    t += 1 / FPS
+    ctrl.update(mix(lm, moved(NATURAL, dx=0.1), 0.9), t)   # 有一幀看起來像放開
+    t = run(ctrl, lm, t, 0.2)
+    assert out.mouse == ["down"] and ctrl.mouse.state == "DRAG"
+
+
+def test_left_button_never_stays_down():
+    for finish in ("lost", "mode_off", "pause", "shutdown", "fist"):
+        ctrl, out, t = mouse_ctrl()
+        t = run(ctrl, PINCH_L, t, 0.3)
+        assert out.mouse == ["down"]
+        {"lost": lambda: ctrl.update(None, t + config.LOST_GRACE + 0.05),
+         "mode_off": lambda: ctrl.set_mouse_mode(False), "pause": ctrl.toggle_pause,
+         "shutdown": ctrl.shutdown, "fist": lambda: run(ctrl, hand(), t, 0.3)}[finish]()
+        assert out.mouse == ["down", "up"], finish
+
+
+def test_middle_pinch_and_move_scrolls_smoothly():
+    for dy, sign in ((-0.12, 1), (0.12, -1)):          # 手往上 = 往上捲
+        ctrl, out, t = mouse_ctrl()
+        t = run(ctrl, PINCH_R, t, 0.1)
+        cursor = out.pos[-1]
+        t, lm = slide(ctrl, PINCH_R, t, 0.6, dy=dy)
+        run(ctrl, moved(NATURAL, dy=dy), t, 0.1)
+        steps = [e[1] for e in out.mouse]
+        assert all(e[0] == "scroll" for e in out.mouse)  # 捲動後放開不會跳出右鍵選單
+        assert len(steps) > 5 and all(s * sign > 0 for s in steps) and max(map(abs, steps)) <= 1
+        assert out.pos[-1] == cursor                     # 捲動時游標不動
+
+
+def test_relaxed_open_hand_moves_cursor_and_stays_in_mouse_mode():
+    ctrl, out, t = mouse_ctrl()
+    t = run(ctrl, NATURAL, t, 4.0)          # 放鬆張開停很久，不會被當成要離開
+    assert ctrl.mouse_mode
+    x = out.pos[-1][0]
+    slide(ctrl, NATURAL, t, 0.5, dx=0.1)
+    assert out.pos[-1][0] > x + 0.1
+
+
+def test_spread_hand_leaves_mouse_mode():
+    ctrl, out, t = mouse_ctrl()
+    n = len(out.pos)
+    t = run(ctrl, SPREAD, t, 1.0)
+    assert ctrl.mouse_mode and len(out.pos) < n + 10     # 準備離開時游標停住
+    t = run(ctrl, SPREAD, t, 1.0)
+    assert not ctrl.mouse_mode
+    run(ctrl, SPREAD, t, 3.0)                            # 手還沒放下，不會又切回去
+    assert not ctrl.mouse_mode and out.sent == [] and out.mouse == []
+
+
+def test_open_palm_hold_enters_mouse_mode():
+    out = FakeOutput()
+    ctrl = Controller(out, app="ppt")
+    t = run(ctrl, OPEN, 0.0, 1.0)
+    assert not ctrl.mouse_mode
+    run(ctrl, OPEN, t, 1.0)
+    assert ctrl.mouse_mode and out.sent == []
+
+
+def test_fist_or_unfinished_ok_does_not_click():
+    ctrl, out, t = mouse_ctrl()
+    t = run(ctrl, hand(), t, 0.5)
+    for k in (0.3, 0.6, 1.0):                    # 握拳慢慢張開，途中指尖會經過拇指旁邊
+        t = run(ctrl, mix(hand(), NATURAL, k), t, 0.1)
+    assert out.mouse == [] and out.sent == []
+    ctrl.reset_hand()                            # 剛比 OK 鎖定完，手還沒鬆開
+    t = run(ctrl, ok_sign(), t, 1.0)
+    assert out.mouse == []
+
+
+def test_pinching_does_not_show_lock_progress_or_switch_hand():
+    lock, t = HandLock(), 0.0
+    for _ in range(40):
+        t += 1 / FPS
+        lock.update([ok_sign()], ["Right"], t)
+    assert lock.locked and not lock.just_switched
+    for _ in range(40):                          # 滑鼠模式捏著不放，跟 OK 幾乎一樣
+        t += 1 / FPS
+        assert lock.update([ok_sign()], ["Right"], t) == 0
+        assert not lock.just_switched and lock.ok_progress(t) == 0.0
+
+
+def test_mouse_mode_blocks_all_slide_gestures():
+    ctrl, out, t = mouse_ctrl()
+    for lm in (index_down(), hand(), TWO, hand(index=True)):  # 下一頁、結束、雷射筆、上一頁
+        t = run(ctrl, lm, t, 1.5)
+        t = run(ctrl, RELAXED, t, 0.3)
+    assert out.sent == [] and not ctrl.pointer_on
+    assert ctrl.mouse_mode and ctrl.manual_presenting
+
+
+def test_slide_gestures_work_again_after_mouse_mode():
+    ctrl, out, t = mouse_ctrl()
+    ctrl.set_mouse_mode(False)
+    run(ctrl, index_down(), t, 1.5)
+    assert out.sent == [("down",)]
+
+
+def test_entering_mouse_mode_turns_off_laser_pointer():
+    out = FakeOutput()
+    ctrl = Controller(out, app="ppt")
+    ctrl.toggle_presenting()
+    ctrl.pointer_on = True
+    ctrl.set_mouse_mode(True)
+    assert out.sent == [("ctrl", "a")] and not ctrl.pointer_on
+
+
+def test_mouse_mode_works_in_edit_mode_too():
+    ctrl, out, t = mouse_ctrl(presenting=False)
+    tap(ctrl, PINCH_L, t)
+    assert out.mouse == ["down", "up"] and out.sent == []
+
+
+def test_mouse_button_does_not_overlap_other_buttons():
+    w = config.CAMERA_WIDTH
+    mx1, my1, mx2, my2 = mouse_rect(w)
+    assert button_at((mx1 + mx2) // 2, (my1 + my2) // 2, w) == MOUSE
+    qx1, _, _, _ = quit_rect(w)
+    assert mx2 < qx1
+    for _, (bx1, by1, bx2, by2) in button_rects(w):
+        assert my1 > by2 or mx2 < bx1 or mx1 > bx2
+
+
+# ---- 游標：紅框、平滑 ----------------------------------------------------------
+def scaled(lm, k):
+    """把手以手腕為中心放大 k 倍（模擬手靠近鏡頭）。"""
+    w = lm[0]
+    return [P(w.x + (p.x - w.x) * k, w.y + (p.y - w.y) * k) for p in lm]
+
+
+def box_size(cursor):
+    x1, y1, x2, y2 = cursor.box()
+    return x2 - x1, y2 - y1
+
+
+def test_box_grows_with_hand_size():
+    near, far = mouse_ctrl()[0], mouse_ctrl()[0]
+    run(near, scaled(NATURAL, 1.4), 1.0, 3.0)
+    run(far, scaled(NATURAL, 0.7), 1.0, 3.0)
+    assert box_size(near.cursor)[0] > box_size(far.cursor)[0] * 1.5
+    for c in (near, far):
+        x1, y1, x2, y2 = c.cursor.box()
+        assert 0 <= x1 < x2 <= 1 and 0 <= y1 < y2 <= 1
+
+
+def test_box_frozen_while_pinching():
+    ctrl, _, t = mouse_ctrl()
+    t = run(ctrl, PINCH_L, t, 0.1)
+    before = ctrl.cursor.box()
+    run(ctrl, scaled(PINCH_L, 1.4), t, 0.5)   # 捏著時手看起來變大，紅框不跟著變
+    assert ctrl.cursor.box() == before
+
+
+def test_scale_keys_clamp():
+    cursor = Cursor(FakeOutput())
+    w = box_size(cursor)[0]
+    cursor.change_scale(-1)
+    assert cursor.scale == pytest.approx(0.9) and box_size(cursor)[0] < w
+    for _ in range(30):
+        cursor.change_scale(+1)
+    assert cursor.scale == config.POINTER_SCALE_MAX
+
+
+@pytest.mark.parametrize("held_at", [None, (0.0, 0.0), (1.0, 1.0), (0.2, 0.9)])
+def test_cursor_reaches_every_corner(held_at):
+    """手移到紅框四角，游標都要貼到螢幕角落；停住期間手移走（例如捲動），再從中間移過去也一樣。"""
+    out = FakeOutput()
+    cursor = Cursor(out)
+    x1, y1, x2, y2 = cursor.box()
+
+    def at(u, v):
+        return x1 + (x2 - x1) * u, y1 + (y2 - y1) * v
+
+    t, here = 0.0, (0.5, 0.5)
+    cursor.move(*at(*here), t)
+    if held_at:
+        cursor.hold()
+        here = held_at
+    for corner in ((0.0, 0.0), (1.0, 0.0), (1.0, 1.0), (0.0, 1.0)):
+        for goal in ((0.5, 0.5), corner):
+            for i in range(1, 26):
+                t += 1 / FPS
+                k = min(i / 15, 1.0)
+                cursor.move(*at(here[0] + (goal[0] - here[0]) * k, here[1] + (goal[1] - here[1]) * k), t)
+            here = goal
+        assert out.pos[-1] == corner
+
+
+def test_cursor_does_not_creep_while_hand_is_still():
+    rng = random.Random(3)
+    cursor = Cursor(FakeOutput())
+    cursor.move(0.5, 0.45, 0.0)
+    cursor.hold()
+    t = 0.0
+    for i in range(FPS * 10):                 # 停住後手已經在別的地方，靜止 10 秒
+        t += 1 / FPS
+        cursor.move(0.6 + rng.gauss(0, 0.001), 0.5 + rng.gauss(0, 0.001), t)
+    assert cursor.pos == pytest.approx((0.5, 0.5), abs=0.02)
+
+
+def test_glider_moves_in_small_steps_and_finishes_on_demand():
+    seen = [(0, 0)]
+    glider = Glider(lambda: seen[-1], seen.append)
+    glider.to(300, 0)
+    time.sleep(0.15)
+    xs = [x for x, _ in seen]
+    assert xs[-1] == 300 and xs == sorted(xs) and len(xs) >= 4   # 分成好幾小步滑過去
+    glider.to(900, 50)
+    glider.finish()                                              # 點擊前立刻到達
+    assert seen[-1] == (900, 50)

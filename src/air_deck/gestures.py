@@ -93,3 +93,55 @@ def is_ok_sign(lm) -> bool:
     """👌：拇指尖碰食指尖，中指、無名指、小指伸直。"""
     f = finger_states(lm)
     return dist(lm[4], lm[8]) / palm_size(lm) < config.OK_TOUCH_MAX and f["middle"] and f["ring"] and f["pinky"]
+
+
+# ---- 滑鼠模式用：校正畫面寬高比的真實比例（單位 = 畫面高度） ----
+def real_dist(a, b) -> float:
+    return math.hypot((a.x - b.x) * config.CAMERA_ASPECT, a.y - b.y)
+
+
+def hand_scale(lm) -> float:
+    """手掌大小。手掌長與手掌寬（換算成長度）取大的：手往前傾或側轉時只有一個會縮短，結果比較穩。"""
+    return max(real_dist(lm[0], lm[9]), real_dist(lm[5], lm[17]) / config.PALM_WIDTH_RATIO, 1e-6)
+
+
+def knuckles(lm) -> tuple[float, float]:
+    """食指到小指四個指根的平均位置，代表「手在哪裡」。"""
+    return sum(lm[i].x for i in (5, 9, 13, 17)) / 4, sum(lm[i].y for i in (5, 9, 13, 17)) / 4
+
+
+def touch_ratio(lm, tip: int) -> float:
+    """拇指尖到某個指尖（8 食指、12 中指）的距離 / 手掌大小；越小捏得越緊。"""
+    return real_dist(lm[4], lm[tip]) / hand_scale(lm)
+
+
+def index_apart(lm) -> float:
+    """食指尖離拇指尖、中指尖多遠（取近的）/ 手掌大小；捏中指時用來確認食指沒有碰在一起。"""
+    return min(real_dist(lm[8], lm[4]), real_dist(lm[8], lm[12])) / hand_scale(lm)
+
+
+def finger_reach(lm, tip: int) -> float:
+    """指尖離手腕的距離 / 指根離手腕的距離：捏合時 > 1；握拳時指尖縮回掌心，< 1。"""
+    return real_dist(lm[tip], lm[0]) / max(real_dist(lm[tip - 3], lm[0]), 1e-6)
+
+
+def is_ya(lm, holding: bool = False) -> bool:
+    """✌️ 食指、中指伸直張開，無名指、小指彎著；滑鼠模式停住游標用。
+
+    holding：已經比著 YA 時不再要求兩指張開，手轉動時才不會斷斷續續。
+    """
+    f = finger_states(lm)
+    if not (f["index"] and f["middle"]) or f["ring"] or f["pinky"]:
+        return False
+    if min(touch_ratio(lm, 8), touch_ratio(lm, 12)) < config.PINCH_OFF:
+        return False  # 拇指正靠近指尖 = 要捏了
+    return holding or real_dist(lm[8], lm[12]) / hand_scale(lm) > config.YA_SPREAD
+
+
+def fingers_spread(lm) -> bool:
+    """五指用力撐開（離開滑鼠模式用）。放鬆張開的手指幾乎平行，不算。"""
+    def angle(base: int, tip: int) -> float:
+        return math.atan2((lm[tip].x - lm[base].x) * config.CAMERA_ASPECT, lm[base].y - lm[tip].y)
+
+    fan = abs(math.remainder(angle(5, 8) - angle(17, 20), math.tau))
+    return math.degrees(fan) > config.SPREAD_ANGLE and touch_ratio(lm, 8) > config.PINCH_OFF
