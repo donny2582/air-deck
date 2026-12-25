@@ -9,6 +9,7 @@ import pytest
 from air_deck import config
 from air_deck.apps import PROFILES
 from air_deck.controller import Controller
+from air_deck.calibration import DONE, INDEX, MIDDLE, READY, RELAX, solve
 from air_deck.cursor import Cursor
 from air_deck.gestures import Gesture, classify, fingers_spread, is_ok_sign, touch_ratio
 from air_deck.hand_lock import HandLock
@@ -703,12 +704,111 @@ def test_mouse_button_does_not_overlap_other_buttons():
         assert my1 > by2 or mx2 < bx1 or mx1 > bx2
 
 
+# ---- 校正 ---------------------------------------------------------------------
+def calibrate(ctrl, t, shapes, noise=0.001):
+    """依序做每一步的手形，直到換下一步；回傳結束時間。"""
+    rng = random.Random(1)
+    for step, shape in zip((RELAX, READY, INDEX, MIDDLE), shapes):
+        assert ctrl.calibration.step == step
+        for _ in range(8 * FPS):
+            t += 1 / FPS
+            ctrl.update([P(p.x + rng.gauss(0, noise), p.y + rng.gauss(0, noise)) for p in shape], t)
+            if ctrl.calibration.step != step:
+                break
+    return t
+
+
+def test_calibration_fits_someone_whose_fingers_never_look_fully_closed():
+    """這個人捏到時，中指看起來還有一段距離：預設點不到右鍵，校正後可以，而且準備動作不會誤點。"""
+    left, right = mix(NATURAL, PINCH_L, 0.84), mix(NATURAL, PINCH_R, 0.84)
+    ctrl, out, t = mouse_ctrl()
+    t = tap(ctrl, right, t, 0.2)
+    assert out.mouse == []
+    ctrl.toggle_calibration()
+    t = calibrate(ctrl, t, (NATURAL, mix(NATURAL, PINCH_L, 0.65), left, right))
+    assert ctrl.calibration.step == DONE and out.mouse == [] and out.sent == []
+    t = run(ctrl, NATURAL, t, config.CALIB_RESULT_SECONDS + 0.5)
+    assert ctrl.calibration is None and ctrl.mouse_mode
+    for shape, want in ((left, ["down", "up"]), (right, [("click", "right")]),
+                        (mix(NATURAL, PINCH_L, 0.65), []), (mix(NATURAL, PINCH_R, 0.65), [])):
+        out.mouse.clear()
+        t = tap(ctrl, shape, t, 0.2)
+        t = run(ctrl, NATURAL, t, 0.4)
+        assert out.mouse == want
+
+
+def test_calibration_waits_for_the_right_shape():
+    ctrl, out, t = mouse_ctrl()
+    before = ctrl.mouse.pinch_on
+    ctrl.toggle_calibration()
+    t = run(ctrl, hand(), t, 4.0)                       # 握拳：不會被當成放鬆
+    assert ctrl.calibration.step == RELAX and ctrl.calibration.hint
+    t = run(ctrl, NATURAL, t, 3.2)
+    assert ctrl.calibration.step == READY
+    t = run(ctrl, NATURAL, t, 3.0)                      # 沒有彎手指
+    assert ctrl.calibration.step == READY and ctrl.calibration.hint
+    t = run(ctrl, mix(NATURAL, PINCH_L, 0.7), t, 3.2)
+    assert ctrl.calibration.step == INDEX
+    t = run(ctrl, PINCH_R, t, 4.0)                      # 捏錯手指
+    assert ctrl.calibration.step == INDEX and ctrl.calibration.hint
+    t = run(ctrl, PINCH_L, t, 1.0)
+    ctrl.update(None, t)                                # 手不見：重新計時
+    assert ctrl.calibration.progress == 0
+    ctrl.toggle_calibration()                           # 取消：設定不變
+    assert ctrl.calibration is None and ctrl.mouse.pinch_on == before and out.mouse == []
+
+
+def test_calibration_redoes_the_fake_pinch_if_it_was_really_touching():
+    ctrl, out, t = mouse_ctrl()
+    touching = mix(NATURAL, PINCH_L, 0.85)
+    ctrl.toggle_calibration()
+    t = run(ctrl, NATURAL, t, 3.2)
+    t = run(ctrl, touching, t, 3.2)                     # 假裝捏時其實已經碰到
+    assert ctrl.calibration.step == INDEX
+    run(ctrl, touching, t, 5.0)
+    assert ctrl.calibration.step == READY and out.mouse == []
+
+
+def test_calibration_blocks_every_gesture():
+    out = FakeOutput()
+    ctrl = Controller(out)
+    ctrl.toggle_presenting()
+    ctrl.toggle_calibration()
+    t = 0.0
+    for lm in (index_down(), hand(), OPEN, TWO, PINCH_L):
+        t = run(ctrl, lm, t, 2.0)
+    assert out.sent == [] and out.mouse == [] and not ctrl.mouse_mode
+
+
+def test_calibration_rejects_measurements_it_cannot_separate():
+    assert solve(relaxed=0.30, ready=0.28, index=0.25, middle=0.25, apart=0.6) is None   # 放鬆跟捏住差太少
+    assert solve(relaxed=0.80, ready=0.40, index=0.15, middle=0.15, apart=0.2) is None   # 食指沒有分開
+    good = solve(relaxed=0.60, ready=0.30, index=0.15, middle=0.18, apart=0.5)
+    assert good.pinch == pytest.approx(0.24)            # 真的捏 0.18 和假裝捏 0.30 的中間
+    assert good.pinch < 0.30 and 0.15 < good.apart < 0.5
+
+
+def test_calibrate_button_and_drawing():
+    ctrl, _, t = mouse_ctrl()
+    w = config.CAMERA_WIDTH
+    x1, y1, x2, y2 = ui.calib_rect(w)
+    assert button_at((x1 + x2) // 2, (y1 + y2) // 2, w) == ui.CALIB
+    ctrl.toggle_calibration()
+    frame = app_module.cv2.merge([app_module.cv2.UMat(480, w, 0).get()] * 3)
+    for active in (None, 0):
+        ui.draw(frame, [NATURAL], active, HandLock(), ctrl, 30)
+    calibrate(ctrl, t, (NATURAL, mix(NATURAL, PINCH_L, 0.7), PINCH_L, PINCH_R))
+    ui.draw(frame, [NATURAL], 0, HandLock(), ctrl, 30)
+    ctrl.reset_settings()
+    assert (ctrl.mouse.pinch_on, ctrl.mouse.index_apart_min) == (config.PINCH_ON, config.INDEX_APART)
+
+
 # ---- 自動記憶 -----------------------------------------------------------------
 def test_settings_are_remembered(tmp_path):
     path = tmp_path / "AirDeck" / "settings.json"
     store = SettingsStore(path)
     assert store.load() == Settings()                       # 第一次：預設值
-    mine = Settings(app="pdf", pointer_scale=1.2, pinch=0.22, window_w=700, window_h=525)
+    mine = Settings(app="pdf", pointer_scale=1.2, pinch=0.22, index_apart=0.3, window_w=700, window_h=525)
     store.save(mine)
     assert SettingsStore(path).load() == mine
     store.save(Settings())                                  # Reset 後恢復預設，也要記住

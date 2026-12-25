@@ -3,8 +3,11 @@
 from __future__ import annotations
 
 import time
+from functools import lru_cache
 
 import cv2
+import numpy as np
+from PIL import Image, ImageDraw, ImageFont
 
 from air_deck import config
 from air_deck.apps import PROFILES
@@ -15,6 +18,7 @@ from air_deck.mouse_mode import INDEX_TIP
 WINDOW_TITLE = "Air Deck"
 QUIT = "quit"    # button_at() 點到結束按鈕時的回傳值
 MOUSE = "mouse"  # button_at() 點到滑鼠模式按鈕時的回傳值
+CALIB = "calib"  # button_at() 點到校正按鈕時的回傳值
 RESET = "reset"  # button_at() 點到恢復預設按鈕時的回傳值
 AREA_DOWN, AREA_UP, PINCH_DOWN, PINCH_UP = "area-", "area+", "pinch-", "pinch+"  # 調整按鈕
 ADJUST_W = 35
@@ -62,6 +66,65 @@ def reset_rect(w: int) -> tuple[int, int, int, int]:
     return (x1 - BUTTON_GAP - BUTTON_W, y1, x1 - BUTTON_GAP, y2)
 
 
+def calib_rect(w: int) -> tuple[int, int, int, int]:
+    """校正按鈕：恢復預設按鈕下面。"""
+    x1, _, x2, y2 = reset_rect(w)
+    return (x1, y2 + BUTTON_GAP, x2, y2 + BUTTON_GAP + BUTTON_H)
+
+
+@lru_cache(maxsize=64)
+def _text_image(text: str, size: int, color: tuple[int, int, int]) -> np.ndarray | None:
+    """用微軟正黑體把中文畫成小圖（BGR，黑底）；沒有字型就回傳 None。"""
+    try:
+        font = ImageFont.truetype("msjh.ttc", size)
+    except OSError:
+        return None
+    x1, y1, x2, y2 = font.getbbox(text)
+    img = Image.new("RGB", (x2 - x1 + 2, y2 - y1 + 2))
+    ImageDraw.Draw(img).text((1 - x1, 1 - y1), text, font=font, fill=color[::-1])
+    return np.asarray(img)[:, :, ::-1]
+
+
+def put_chinese(frame, text: str, center_x: int, y: int, size: int, color) -> None:
+    """在深色底上畫置中的中文；OpenCV 內建字型不支援中文。"""
+    img = _text_image(text, size, color)
+    if img is None:
+        return
+    h, w = frame.shape[:2]
+    img = img[:max(h - y, 0), :w]
+    x = min(max(center_x - img.shape[1] // 2, 0), w - img.shape[1])
+    area = frame[y:y + img.shape[0], x:x + img.shape[1]]
+    np.maximum(area, img, out=area)
+
+
+ENGLISH_STEPS = {"relax": "Relax your hand", "ready": "Almost pinch, do not touch",
+                 "index": "Pinch thumb + index",
+                 "middle": "Pinch thumb + middle", "done": "Calibration done"}
+
+
+def draw_calibration(frame, ctrl: Controller, active: int | None, lock: HandLock) -> None:
+    """校正畫面：下方深色面板顯示這一步要做什麼、進度、哪裡不對。"""
+    h, w = frame.shape[:2]
+    calib = ctrl.calibration
+    top = h - 170
+    frame[top:h] = frame[top:h] // 5
+    if calib.step == "done":
+        note = f"捏合鬆緊 {calib.result.pinch:.2f}，已經記住了"
+    elif active is None:
+        note = "先比 OK 停住 1 秒，鎖定你的手" if lock.enabled and not lock.locked else "把手放到鏡頭前"
+    else:
+        note = calib.hint or "維持 2 秒不要動"
+    if _text_image(calib.title, 34, WHITE) is None:  # 沒有中文字型
+        cv2.putText(frame, ENGLISH_STEPS[calib.step], (30, top + 50), FONT, 1.0, WHITE, 2)
+    put_chinese(frame, calib.title, w // 2, top + 18, 34, GREEN if calib.step == "done" else WHITE)
+    put_chinese(frame, note, w // 2, top + 68, 22, ORANGE if calib.hint or active is None else WHITE)
+    if calib.step != "done":
+        x1, x2, y = 80, w - 80, top + 108
+        cv2.rectangle(frame, (x1, y), (x1 + int((x2 - x1) * calib.progress), y + 16), GREEN, -1)
+        cv2.rectangle(frame, (x1, y), (x2, y + 16), WHITE, 1)
+        put_chinese(frame, "再按一次 Calib 取消", w // 2, top + 138, 16, (170, 170, 170))
+
+
 def adjust_rects(w: int) -> list[tuple[str, tuple[int, int, int, int]]]:
     """調整用的 - / + 按鈕：第一排紅框大小、第二排捏合鬆緊，在結束按鈕下面靠右。
 
@@ -81,7 +144,7 @@ def adjust_rects(w: int) -> list[tuple[str, tuple[int, int, int, int]]]:
 def button_at(x: int, y: int, w: int) -> str | None:
     """滑鼠點在哪個按鈕上：版本按鈕回傳 app id，另外有 MOUSE、QUIT，都沒有回傳 None。"""
     for name, (x1, y1, x2, y2) in [*button_rects(w), (MOUSE, mouse_rect(w)), (QUIT, quit_rect(w)),
-                                   (RESET, reset_rect(w)),
+                                   (RESET, reset_rect(w)), (CALIB, calib_rect(w)),
                                    *adjust_rects(w)]:
         if x1 <= x <= x2 and y1 <= y <= y2:
             return name
@@ -96,12 +159,13 @@ def _draw_button(frame, rect, label: str, fill) -> None:
     cv2.putText(frame, label, (x1 + (x2 - x1 - tw) // 2, y1 + (y2 - y1 + th) // 2), FONT, 0.6, WHITE, 2)
 
 
-def draw_buttons(frame, current_app: str, mouse_on: bool = False) -> None:
+def draw_buttons(frame, current_app: str, mouse_on: bool = False, calibrating: bool = False) -> None:
     w = frame.shape[1]
     for app, rect in button_rects(w):
         _draw_button(frame, rect, PROFILES[app].button, (0, 160, 0) if app == current_app else (60, 60, 60))
     _draw_button(frame, mouse_rect(w), "Mouse", (200, 120, 0) if mouse_on else (60, 60, 60))
     _draw_button(frame, reset_rect(w), "Reset", (60, 60, 60))
+    _draw_button(frame, calib_rect(w), "Calib", (200, 120, 0) if calibrating else (60, 60, 60))
     _draw_button(frame, quit_rect(w), "Quit", (0, 0, 180))
     for name, rect in adjust_rects(w):
         _draw_button(frame, rect, name[-1], (60, 60, 60))
@@ -131,11 +195,15 @@ def draw_pinch(frame, lm, finger: int) -> None:
 def draw(frame, hands, active: int | None, lock: HandLock, ctrl: Controller, fps: float) -> None:
     h, w = frame.shape[:2]
     now = time.time()
-    draw_buttons(frame, ctrl.app, ctrl.mouse_mode)
+    draw_buttons(frame, ctrl.app, ctrl.mouse_mode, ctrl.calibration is not None)
     for i, lm in enumerate(hands):
         draw_hand(frame, lm, (0, 200, 255) if i == active else (130, 130, 130))
         if i == active and ctrl.mouse_mode and ctrl.mouse.finger is not None:
             draw_pinch(frame, lm, ctrl.mouse.finger)
+
+    if ctrl.calibration:
+        draw_calibration(frame, ctrl, active, lock)
+        return
 
     # 右下：鎖定狀態與比 OK 進度
     lock_text = "lock disabled" if not lock.enabled else "LOCKED" if lock.locked else "make OK sign to lock"

@@ -18,6 +18,7 @@ source = { editable = "." }
 dependencies = [
     { name = "mediapipe" },
     { name = "opencv-python" },
+    { name = "pillow" },
     { name = "pyautogui" },
     { name = "pynput" },
 ]
@@ -32,6 +33,7 @@ dev = [
 requires-dist = [
     { name = "mediapipe", specifier = ">=1.4.0" },
     { name = "opencv-python", specifier = ">=5.1.0.95" },
+    { name = "pillow", specifier = ">=13.0.0" },
     { name = "pyautogui", specifier = ">=0.9.54" },
     { name = "pynput", specifier = ">=1.8.2" },
 ]

@@ -227,10 +227,19 @@ config ← gestures ← hand_lock
 | `pinching` / `finger` / `state` | 是否捏著、捏著哪根手指、目前狀態 `MOVE` / `HOLD` / `WAIT` / `AIM` / `LEFT` / `DRAG` / `RIGHT` / `SCROLL` |
 | `last_action_t` | 上次動作的時間，預覽畫面顯示 `ACTION!` 用 |
 
+### `calibration.py` — 手勢校正
+| 名稱 | 功能 |
+|---|---|
+| `Calibration.update(lm, now)` | 校正中每幀呼叫：放鬆 → 假裝捏 → 捏食指 → 捏中指 → 完成；手形不對就重新計時 |
+| `title` / `hint` / `progress` | 預覽畫面顯示的提示、哪裡不對、進度 |
+| `solve(...)` | 由量到的距離算出 `Result(pinch, apart)`；分不清楚時回傳 None，會請使用者重做 |
+
+校正由 `Controller.toggle_calibration()` 開始 / 取消，期間 `update()` 不處理任何手勢。參數是 `config.py` 的 `CALIB_*`。
+
 ### `settings.py` — 自動記憶
 | 名稱 | 功能 |
 |---|---|
-| `Settings` | 會記住的值：版本、紅框倍率、捏合鬆緊、預覽視窗大小。要多記一個值就加一個欄位，並在 `_valid()` 檢查範圍、在 `app.py` 的 `current_settings()` 填入 |
+| `Settings` | 會記住的值：版本、紅框倍率、捏合鬆緊、食指分開距離、預覽視窗大小。要多記一個值就加一個欄位，並在 `_valid()` 檢查範圍、在 `app.py` 的 `current_settings()` 填入 |
 | `SettingsStore.load()` | 讀取上次的設定；檔案壞掉或值不合理就用預設值 |
 | `SettingsStore.save(current, now)` | 有改變才寫檔，每秒最多一次；跟預設值一樣的不存 |
 | `default_path()` | `%APPDATA%\AirDeck\settings.json`，環境變數 `AIR_DECK_SETTINGS` 可以改（測試用） |
@@ -249,7 +258,7 @@ config ← gestures ← hand_lock
 `ensure_model()`：模型不存在就從 `config.MODEL_URL` 下載到 `models/`，回傳檔案路徑。
 
 ### `ui.py` — 預覽視窗畫面
-OpenCV 的字型不支援中文，所以畫面上只有英文，中文訊息印在終端機。
+OpenCV 的字型不支援中文，所以除了校正畫面（用 Pillow 畫）以外都是英文，中文訊息印在終端機。
 
 | 名稱 | 功能 |
 |---|---|
@@ -258,6 +267,8 @@ OpenCV 的字型不支援中文，所以畫面上只有英文，中文訊息印�
 | `quit_rect(w)` | 紅色 `Quit` 結束按鈕的位置（版本按鈕下面一排、靠右） |
 | `mouse_rect(w)` | `Mouse` 滑鼠模式按鈕的位置（`Quit` 左邊） |
 | `reset_rect(w)` | `Reset` 恢復預設按鈕的位置（`Mouse` 左邊） |
+| `calib_rect(w)`、`draw_calibration()` | `Calib` 按鈕的位置、校正畫面 |
+| `put_chinese()` | 用微軟正黑體在畫面上畫中文 |
 | `adjust_rects(w)` | `Area`（紅框大小）、`Pinch`（捏合鬆緊）的 - / + 按鈕位置 |
 | `button_at(x, y, w)` | 滑鼠點到哪個按鈕：版本按鈕回傳版本代號，另外有 `MOUSE`、`QUIT` |
 | `draw_buttons()` | 畫按鈕：目前的版本是綠色，`Mouse` 開啟時是藍色，`Quit` 是紅色 |

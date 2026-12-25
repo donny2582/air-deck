@@ -49,10 +49,12 @@ def log(msg: str) -> None:
 
 
 class MouseMode:
-    def __init__(self, output: MouseOutput, cursor: Cursor, pinch_on: float = config.PINCH_ON):
+    def __init__(self, output: MouseOutput, cursor: Cursor, pinch_on: float = config.PINCH_ON,
+                 index_apart_min: float = config.INDEX_APART):
         self.output = output
         self.cursor = cursor
         self.pinch_on = self._clamp_pinch(pinch_on)  # 多近算捏到（--pinch、[ / ] 鍵）
+        self.index_apart_min = index_apart_min  # 捏中指時食指要離多遠（校正會調整）
         self.last_action_t = 0.0  # 上次點擊 / 拖移的時間（預覽畫面顯示 ACTION!）
         self._reset()
 
@@ -239,7 +241,7 @@ class MouseMode:
         if finger == INDEX_TIP:
             return finger
         frame = min(self._unsure, key=lambda f: f[MIDDLE_TIP])
-        if frame[APART] > config.INDEX_APART:
+        if frame[APART] > self.index_apart_min:
             return finger
         return INDEX_TIP if self.armed[INDEX_TIP] and frame[INDEX_TIP] < (config.PINCH_OFF + self.pinch_on - config.PINCH_ON) else None
 

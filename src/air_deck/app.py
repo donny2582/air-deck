@@ -124,6 +124,9 @@ class PreviewWindow:
         elif name == ui.RESET:
             self.ctrl.reset_settings()
             self.focus.restore()
+        elif name == ui.CALIB:
+            self.ctrl.toggle_calibration()
+            self.focus.restore()
         elif name in (ui.AREA_DOWN, ui.AREA_UP):
             self.ctrl.cursor.change_scale(-1 if name == ui.AREA_DOWN else 1)
             self.focus.restore()
@@ -165,6 +168,8 @@ class PreviewWindow:
             self.focus.restore()
         elif key == ord("r"):
             self.ctrl.reset_settings()
+        elif key == ord("c"):
+            self.ctrl.toggle_calibration()
         elif key == ord("s"):
             self.ctrl.toggle_presenting()
         elif key == ord(" "):
@@ -183,13 +188,14 @@ def print_help(ctrl: Controller, lock: HandLock, preview: bool) -> None:
               "空白鍵 暫停/恢復，s 切換放映/編輯模式，m 或 Mouse 按鈕切換滑鼠模式。")
         print("滑鼠模式也可以用手勢切換：張開手掌停住約 1.5 秒（離開時五指要撐開）。"
               "拇指捏食指 = 左鍵，捏著移動 = 拖移；拇指捏中指 = 右鍵，捏著上下移動 = 捲動；比 YA = 游標停住，可以把手移回來。"
-              "右上角 Area - / + 微調感應範圍（紅框），Pinch - / + 調整要捏多緊才算點擊，Reset（或 r）恢復預設。")
+              "右上角 Area - / + 微調感應範圍（紅框），Pinch - / + 調整要捏多緊才算點擊，Reset（或 r）恢復預設，Calib（或 c）依你的手校正捏合。")
     else:
         print("按 Ctrl+C 離開。")
 
 
 def current_settings(ctrl: Controller, size: tuple[int, int]) -> Settings:
     return Settings(app=ctrl.app, pointer_scale=ctrl.cursor.scale, pinch=ctrl.mouse.pinch_on,
+                    index_apart=ctrl.mouse.index_apart_min,
                     window_w=size[0], window_h=size[1])
 
 
@@ -206,7 +212,8 @@ def main(argv: list[str] | None = None) -> None:
     ctrl = Controller(KeyboardMouse(dry_run=args.dry_run), app=args.app or saved.app,
                       swap_swipe=args.swap_swipe, swipe_scale=args.swipe_sensitivity,
                       pointer_scale=saved.pointer_scale if args.pointer_scale is None else args.pointer_scale,
-                      pinch_on=saved.pinch if args.pinch is None else args.pinch)
+                      pinch_on=saved.pinch if args.pinch is None else args.pinch,
+                      index_apart=saved.index_apart)
     lock = HandLock(enabled=not args.no_lock)
     tracker = HandTracker(args.camera, num_hands=1 if args.no_lock else max(args.max_hands, 1))
     preview = None if args.no_preview else PreviewWindow(ctrl, (saved.window_w, saved.window_h))

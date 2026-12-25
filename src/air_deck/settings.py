@@ -21,6 +21,7 @@ class Settings:
     app: str = DEFAULT_APP                        # 上次用的版本（ppt / slides / pdf）
     pointer_scale: float = config.POINTER_SCALE   # 紅框大小（Area）
     pinch: float = config.PINCH_ON                # 捏合鬆緊（Pinch）
+    index_apart: float = config.INDEX_APART       # 捏中指時食指要離多遠（校正結果）
     window_w: int = config.PREVIEW_WIDTH          # 預覽視窗大小
     window_h: int = config.PREVIEW_HEIGHT
 
@@ -31,7 +32,8 @@ def _valid(name: str, value) -> bool:
     if isinstance(value, bool) or not isinstance(value, (int, float)):
         return False
     lo, hi = {"pointer_scale": (config.POINTER_SCALE_MIN, config.POINTER_SCALE_MAX),
-              "pinch": (config.PINCH_ON_MIN, config.PINCH_ON_MAX)}.get(name, (200, 10000))
+              "pinch": (config.PINCH_ON_MIN, config.PINCH_ON_MAX),
+              "index_apart": (config.INDEX_APART_MIN, config.INDEX_APART_MAX)}.get(name, (200, 10000))
     return lo <= value <= hi and (not name.startswith("window") or isinstance(value, int))
 
 

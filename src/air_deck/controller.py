@@ -16,6 +16,7 @@ from typing import Protocol
 
 from air_deck import config
 from air_deck.apps import DEFAULT_APP, PROFILES, AppProfile
+from air_deck.calibration import DONE, Calibration
 from air_deck.cursor import Cursor
 from air_deck.gestures import Gesture, classify, fingers_spread, four_fingers_open, palm_center, palm_size
 from air_deck.mouse_mode import MouseMode, MouseOutput
@@ -37,7 +38,8 @@ def log(msg: str) -> None:
 class Controller:
     def __init__(self, output: Output, app: str = DEFAULT_APP, swap_swipe: bool = False,
                  swipe_scale: float = 1.0, pointer_scale: float = config.POINTER_SCALE,
-                 pinch_on: float = config.PINCH_ON):
+                 pinch_on: float = config.PINCH_ON,
+                 index_apart: float = config.INDEX_APART):
         self.output = output
         self.app = app
         self.swap_swipe = swap_swipe
@@ -47,7 +49,8 @@ class Controller:
         self.paused = False
         self.pointer_on = False
         self.mouse_mode = False
-        self.mouse = MouseMode(output, self.cursor, pinch_on)
+        self.mouse = MouseMode(output, self.cursor, pinch_on, index_apart)
+        self.calibration: Calibration | None = None  # 校正中才有值
         self.last_action: dict[str, float] = {}
         self.message_t = 0.0  # 上次觸發動作的時間（預覽畫面顯示 ACTION!）
 
@@ -118,8 +121,37 @@ class Controller:
         self.cursor.reset()
         self.cursor.scale = config.POINTER_SCALE
         self.mouse.pinch_on = config.PINCH_ON
+        self.mouse.index_apart_min = config.INDEX_APART
+        self.calibration = None
         self.message_t = time.time()
         log("已恢復預設：紅框大小、捏合鬆緊、游標位置")
+
+    def toggle_calibration(self) -> None:
+        """Calib 按鈕：開始校正；校正中再按一次就取消，沿用原本的設定。"""
+        self.reset_hand()  # 捏著時先放開左鍵
+        if self.calibration:
+            if self.calibration.step != DONE:
+                log("取消校正，設定不變")
+            self.calibration = None
+            return
+        if self.pointer_on:
+            self.set_pointer(False)
+        self.calibration = Calibration()
+        log("開始校正：照預覽畫面的提示做（再按一次 Calib 取消）")
+
+    def _update_calibration(self, lm, now: float) -> None:
+        calib = self.calibration
+        before = calib.step
+        if lm is None:
+            calib.lost()
+        else:
+            calib.update(lm, now)
+        if calib.step == DONE and before != DONE:
+            self.mouse.pinch_on, self.mouse.index_apart_min = calib.result.pinch, calib.result.apart
+            log(f"校正完成：捏合鬆緊 {calib.result.pinch}，食指分開 {calib.result.apart}（已記住）")
+        if calib.finished:
+            self.calibration = None
+            self.reset_hand()
 
     def shutdown(self) -> None:
         """程式結束前呼叫：確保沒有按住的滑鼠鍵。"""
@@ -181,6 +213,9 @@ class Controller:
 
     # ---- 主邏輯 ----
     def update(self, lm, now: float) -> None:
+        if self.calibration:  # 校正中：任何手勢都不作用
+            self._update_calibration(lm, now)
+            return
         if lm is None:
             if not (self.mouse_mode and self.mouse.tolerate_lost(now)):
                 self.reset_hand()
