@@ -1,6 +1,6 @@
 [project]
 name = "air-deck"
-version = "0.2.0"
+version = "0.3.0"
 description = "用 Webcam 手勢控制 PowerPoint / Google 簡報 / PDF 投影片"
 requires-python = ">=3.12"
 dependencies = [
